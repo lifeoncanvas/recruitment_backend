@@ -49,12 +49,13 @@ public class CandidateController {
         }
 
         if ("CANDIDATE".equalsIgnoreCase(claims.getRole())) {
+            Optional<Candidate> found = Optional.empty();
             if (claims.getUserId() != null) {
-                return candidateRepository.findById(claims.getUserId()).orElse(null);
+                found = candidateRepository.findById(claims.getUserId());
+            } else if (claims.getSubject() != null) {
+                found = candidateRepository.findByEmail(claims.getSubject().toLowerCase());
             }
-            if (claims.getSubject() != null) {
-                return candidateRepository.findByEmail(claims.getSubject().toLowerCase()).orElse(null);
-            }
+            return found.filter(c -> c.getTokenVersion() == claims.getTokenVersion()).orElse(null);
         }
         return null;
     }

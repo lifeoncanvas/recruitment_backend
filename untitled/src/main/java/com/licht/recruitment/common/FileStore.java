@@ -14,5 +14,8 @@ public interface FileStore {
     /** Opens the stored file, or returns null when nothing is stored under the key. */
     StoredFile open(String key) throws IOException;
 
+    /** Removes a stored file if it exists (best-effort cleanup). */
+    void delete(String key) throws IOException;
+
     record StoredFile(InputStream content, long size) {}
 }

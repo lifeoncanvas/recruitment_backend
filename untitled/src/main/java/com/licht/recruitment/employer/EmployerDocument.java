@@ -9,7 +9,9 @@ import java.time.LocalDate;
  * for review by the LICHT admin team.
  */
 @Entity
-@Table(name = "employer_documents")
+@Table(name = "employer_documents", indexes = {
+    @Index(name = "idx_emp_doc_employer", columnList = "employerId")
+})
 public class EmployerDocument {
 
     @Id

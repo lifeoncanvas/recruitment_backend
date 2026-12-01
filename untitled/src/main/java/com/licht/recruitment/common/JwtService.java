@@ -8,22 +8,24 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * High-security JWT Service utilizing HMAC-SHA256 cryptographic signatures.
- * Prevents token tampering, identity spoofing, and privilege escalation without
- * relying on third-party dependencies.
+ * Supports token versioning (session invalidation on logout/password reset) and explicit token revocation.
  */
 @Service
 public class JwtService {
 
     private final String secretKey;
     private final long tokenValidityMs;
+    private final Map<String, Long> revokedTokens = new ConcurrentHashMap<>();
 
     public JwtService(
             @Value("${app.security.jwt.secret:}") String secretKey,
             @Value("${app.security.jwt.expiration-ms:86400000}") long tokenValidityMs) { // 24 hours
-        // Fail fast: a missing or short secret would let anyone forge tokens
         if (secretKey == null || secretKey.trim().length() < 32) {
             throw new IllegalStateException("JWT_SECRET environment variable must be set to at least 32 characters.");
         }
@@ -36,33 +38,43 @@ public class JwtService {
         private final String subject;
         private final String role;
         private final long expirationTime;
+        private final int tokenVersion;
+        private final String tokenId;
 
-        public TokenClaims(Long userId, String subject, String role, long expirationTime) {
+        public TokenClaims(Long userId, String subject, String role, long expirationTime, int tokenVersion, String tokenId) {
             this.userId = userId;
             this.subject = subject;
             this.role = role;
             this.expirationTime = expirationTime;
+            this.tokenVersion = tokenVersion;
+            this.tokenId = tokenId;
         }
 
         public Long getUserId() { return userId; }
         public String getSubject() { return subject; }
         public String getRole() { return role; }
         public long getExpirationTime() { return expirationTime; }
+        public int getTokenVersion() { return tokenVersion; }
+        public String getTokenId() { return tokenId; }
     }
 
-    /**
-     * Generates a signed token with tamper-proof HMAC-SHA256 signature.
-     */
     public String generateToken(String subject, String role, Long userId) {
-        return generateToken(subject, role, userId, tokenValidityMs);
+        return generateToken(subject, role, userId, 0, tokenValidityMs);
     }
 
-    /**
-     * Generates a signed token with a custom lifetime (e.g. short-lived, single-purpose tokens).
-     */
+    public String generateToken(String subject, String role, Long userId, int tokenVersion) {
+        return generateToken(subject, role, userId, tokenVersion, tokenValidityMs);
+    }
+
     public String generateToken(String subject, String role, Long userId, long validityMs) {
+        return generateToken(subject, role, userId, 0, validityMs);
+    }
+
+    public String generateToken(String subject, String role, Long userId, int tokenVersion, long validityMs) {
         long exp = System.currentTimeMillis() + validityMs;
-        String payload = userId + ":" + (subject != null ? subject : "") + ":" + role + ":" + exp;
+        String jti = UUID.randomUUID().toString().replace("-", "");
+        String safeSubject = subject != null ? subject.replace(":", "") : "";
+        String payload = userId + ":" + safeSubject + ":" + role + ":" + exp + ":" + tokenVersion + ":" + jti;
         String encodedPayload = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(payload.getBytes(StandardCharsets.UTF_8));
         String signature = sign(encodedPayload);
@@ -70,8 +82,22 @@ public class JwtService {
     }
 
     /**
+     * Revokes a specific bearer token immediately until its expiration timestamp.
+     */
+    public void revokeToken(String rawAuthHeader) {
+        TokenClaims claims = validateToken(rawAuthHeader);
+        if (claims != null && claims.getTokenId() != null && !claims.getTokenId().isEmpty()) {
+            revokedTokens.put(claims.getTokenId(), claims.getExpirationTime());
+            if (revokedTokens.size() > 5000) {
+                long now = System.currentTimeMillis();
+                revokedTokens.entrySet().removeIf(e -> e.getValue() < now);
+            }
+        }
+    }
+
+    /**
      * Validates and parses the bearer token.
-     * Returns TokenClaims if signature and expiry are valid; null otherwise.
+     * Returns TokenClaims if signature, expiry, and revocation status are valid; null otherwise.
      */
     public TokenClaims validateToken(String rawAuthHeader) {
         if (rawAuthHeader == null || rawAuthHeader.trim().isEmpty()) {
@@ -97,7 +123,6 @@ public class JwtService {
         String providedSignature = tokenBody.substring(dotIndex + 1);
 
         String expectedSignature = sign(encodedPayload);
-        // Constant-time comparison to prevent timing attacks
         if (!MessageDigest.isEqual(
                 expectedSignature.getBytes(StandardCharsets.UTF_8),
                 providedSignature.getBytes(StandardCharsets.UTF_8))) {
@@ -107,7 +132,7 @@ public class JwtService {
         try {
             byte[] decoded = Base64.getUrlDecoder().decode(encodedPayload);
             String payload = new String(decoded, StandardCharsets.UTF_8);
-            String[] parts = payload.split(":", 4);
+            String[] parts = payload.split(":", 6);
             if (parts.length < 4) {
                 return null;
             }
@@ -116,12 +141,20 @@ public class JwtService {
             String subject = parts[1];
             String role = parts[2];
             long exp = Long.parseLong(parts[3]);
+            int tokenVersion = parts.length >= 5 && !parts[4].isEmpty() ? Integer.parseInt(parts[4]) : 0;
+            String jti = parts.length >= 6 ? parts[5] : "";
 
             if (System.currentTimeMillis() > exp) {
-                return null; // Expired
+                return null;
+            }
+            if (!jti.isEmpty()) {
+                Long revokedExp = revokedTokens.get(jti);
+                if (revokedExp != null && revokedExp >= System.currentTimeMillis()) {
+                    return null;
+                }
             }
 
-            return new TokenClaims(userId, subject, role, exp);
+            return new TokenClaims(userId, subject, role, exp, tokenVersion, jti);
         } catch (Exception e) {
             return null;
         }

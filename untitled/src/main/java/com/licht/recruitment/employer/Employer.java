@@ -1,5 +1,6 @@
 package com.licht.recruitment.employer;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import java.time.LocalDate;
@@ -7,7 +8,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "employers")
+@Table(name = "employers", indexes = {
+    @Index(name = "idx_employer_email", columnList = "email", unique = true),
+    @Index(name = "idx_employer_status", columnList = "verificationStatus")
+})
 public class Employer {
 
     @Id
@@ -46,6 +50,9 @@ public class Employer {
     private boolean documentsVerified = false;
 
     private String registrationDate = LocalDate.now().toString();
+
+    @JsonIgnore
+    private int tokenVersion = 0;
 
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "employer_saved_candidates", joinColumns = @JoinColumn(name = "employer_id"))
@@ -119,4 +126,7 @@ public class Employer {
 
     public List<String> getSavedCandidates() { return savedCandidates; }
     public void setSavedCandidates(List<String> savedCandidates) { this.savedCandidates = savedCandidates; }
+
+    public int getTokenVersion() { return tokenVersion; }
+    public void setTokenVersion(int tokenVersion) { this.tokenVersion = tokenVersion; }
 }

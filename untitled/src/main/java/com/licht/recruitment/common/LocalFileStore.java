@@ -34,6 +34,13 @@ public class LocalFileStore implements FileStore {
         return new StoredFile(Files.newInputStream(path), Files.size(path));
     }
 
+    @Override
+    public void delete(String key) throws IOException {
+        if (key == null || key.isBlank()) return;
+        Path path = resolve(key);
+        Files.deleteIfExists(path);
+    }
+
     private Path resolve(String key) throws IOException {
         Path path = rootDir.resolve(key).normalize();
         if (!path.startsWith(rootDir)) {

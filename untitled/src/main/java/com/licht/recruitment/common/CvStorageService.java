@@ -116,6 +116,18 @@ public class CvStorageService {
         return response.body(new InputStreamResource(stored.content()));
     }
 
+    /**
+     * Best-effort deletion of a previously stored file.
+     */
+    public void deleteQuietly(String storageKey) {
+        if (storageKey == null || storageKey.isBlank()) return;
+        String key = storageKey.startsWith("/uploads/") ? storageKey.substring("/uploads/".length()) : storageKey;
+        try {
+            fileStore.delete(key);
+        } catch (Exception ignored) {
+        }
+    }
+
     private static MediaType mediaTypeFor(String lowerName) {
         return lowerName.endsWith(".pdf") ? MediaType.APPLICATION_PDF
                 : lowerName.endsWith(".png") ? MediaType.IMAGE_PNG

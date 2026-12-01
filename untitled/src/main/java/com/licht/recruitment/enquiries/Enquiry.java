@@ -1,10 +1,14 @@
 package com.licht.recruitment.enquiries;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "enquiries")
+@Table(name = "enquiries", indexes = {
+    @Index(name = "idx_enquiry_type", columnList = "type"),
+    @Index(name = "idx_enquiry_ref", columnList = "referenceCode", unique = true)
+})
 public class Enquiry {
 
     @Id
@@ -37,6 +41,7 @@ public class Enquiry {
     private String targetRole;
     private String preferredLocation;
     private String cvFileName;
+    @JsonIgnore
     private String cvFileUrl;
 
     private boolean privacyConsent;

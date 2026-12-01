@@ -4,7 +4,13 @@ import jakarta.persistence.*;
 import java.time.LocalDate;
 
 @Entity
-@Table(name = "job_applications")
+@Table(name = "job_applications", uniqueConstraints = {
+    @UniqueConstraint(name = "uk_app_candidate_job", columnNames = {"candidateId", "jobId"})
+}, indexes = {
+    @Index(name = "idx_app_candidate", columnList = "candidateId"),
+    @Index(name = "idx_app_job", columnList = "jobId"),
+    @Index(name = "idx_app_employer", columnList = "employerId")
+})
 public class Application {
 
     @Id

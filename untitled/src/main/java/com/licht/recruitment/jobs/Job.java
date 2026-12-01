@@ -6,7 +6,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "jobs")
+@Table(name = "jobs", indexes = {
+    @Index(name = "idx_job_status", columnList = "status"),
+    @Index(name = "idx_job_employer", columnList = "employerId"),
+    @Index(name = "idx_job_code", columnList = "code")
+})
 public class Job {
 
     @Id

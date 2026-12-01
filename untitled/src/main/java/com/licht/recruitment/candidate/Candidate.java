@@ -1,5 +1,6 @@
 package com.licht.recruitment.candidate;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import java.time.LocalDateTime;
@@ -7,7 +8,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "candidates")
+@Table(name = "candidates", indexes = {
+    @Index(name = "idx_candidate_email", columnList = "email", unique = true)
+})
 public class Candidate {
 
     @Id
@@ -62,7 +65,11 @@ public class Candidate {
     private String savedCvFileName;
     private String savedCvFileSize;
     private String savedCvUploadedDate;
+    @JsonIgnore
     private String savedCvFileUrl;
+
+    @JsonIgnore
+    private int tokenVersion = 0;
 
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "candidate_saved_jobs", joinColumns = @JoinColumn(name = "candidate_id"))
@@ -150,4 +157,7 @@ public class Candidate {
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+
+    public int getTokenVersion() { return tokenVersion; }
+    public void setTokenVersion(int tokenVersion) { this.tokenVersion = tokenVersion; }
 }
