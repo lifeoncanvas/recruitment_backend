@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -111,6 +112,7 @@ public class AdminController {
         Employer emp = empOpt.get();
         emp.setVerificationStatus("Rejected");
         emp.setDocumentsVerified(false);
+        emp.setTokenVersion(emp.getTokenVersion() + 1);
         if (payload != null && payload.containsKey("reason")) {
             emp.setRejectionReason(payload.get("reason"));
         }
@@ -120,6 +122,7 @@ public class AdminController {
     }
 
     @DeleteMapping("/employers/{id}")
+    @Transactional
     public ResponseEntity<?> deleteEmployer(
             @PathVariable Long id,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
@@ -133,7 +136,11 @@ public class AdminController {
             job.setStatus("Filled");
             jobRepository.save(job);
         }
-        documentRepository.deleteAll(documentRepository.findByEmployerId(id));
+        List<EmployerDocument> docs = documentRepository.findByEmployerId(id);
+        for (EmployerDocument doc : docs) {
+            cvStorageService.deleteQuietly(doc.getStorageKey());
+        }
+        documentRepository.deleteAll(docs);
         employerRepository.deleteById(id);
         return ResponseEntity.ok(ApiResponse.success("Employer deleted successfully", null));
     }

@@ -114,6 +114,7 @@ public class CandidateController {
 
         try {
             // Validates the real file signature and stores outside any public directory
+            String previousKey = candidate.getSavedCvFileUrl();
             String storageKey = cvStorageService.store(file, "candidate-cvs");
             String rawName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "cv.pdf";
 
@@ -123,6 +124,9 @@ public class CandidateController {
             candidate.setSavedCvFileUrl(storageKey);
 
             candidateRepository.save(candidate);
+            if (previousKey != null && !previousKey.equals(storageKey)) {
+                cvStorageService.deleteQuietly(previousKey);
+            }
 
             Map<String, String> data = new HashMap<>();
             data.put("fileName", candidate.getSavedCvFileName());
@@ -248,7 +252,7 @@ public class CandidateController {
         app.setContractType(job.getContract() != null ? job.getContract() : job.getType());
         app.setPay(job.getPay());
         app.setEmployerId(job.getEmployerId());
-        app.setCvUsed(candidate.getSavedCvFileName() != null ? candidate.getSavedCvFileName() : "Uploaded_CV.pdf");
+        app.setCvUsed(candidate.getSavedCvFileName() != null ? candidate.getSavedCvFileName() : "No CV attached");
         app.setNotes(notes);
 
         Application saved = applicationRepository.save(app);
@@ -295,6 +299,17 @@ public class CandidateController {
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
         Candidate candidate = resolveCandidate(authHeader);
         if (candidate == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.error("Unauthorized"));
+
+        Optional<Job> jobOpt = Optional.empty();
+        try {
+            jobOpt = jobRepository.findById(Long.parseLong(jobId));
+        } catch (NumberFormatException ignored) {}
+        if (jobOpt.isEmpty()) {
+            jobOpt = jobRepository.findByCode(jobId);
+        }
+        if (jobOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Vacancy not found."));
+        }
 
         if (!candidate.getSavedJobs().contains(jobId)) {
             candidate.getSavedJobs().add(jobId);

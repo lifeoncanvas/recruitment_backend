@@ -1,21 +1,23 @@
 package com.licht.recruitment.enquiries;
 
 import com.licht.recruitment.common.ApiResponse;
+import com.licht.recruitment.common.CvStorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import com.licht.recruitment.common.CvStorageService;
-
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/enquiries")
 public class EnquiryController {
+
+    private static final String EMAIL_PATTERN = "^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$";
 
     @Autowired
     private EnquiryRepository enquiryRepository;
@@ -33,7 +35,6 @@ public class EnquiryController {
         return code;
     }
 
-    /** Clears server-controlled fields so a client cannot overwrite existing rows or forge file paths. */
     private static void resetServerFields(Enquiry enquiry) {
         enquiry.setId(null);
         enquiry.setCvFileName(null);
@@ -41,12 +42,24 @@ public class EnquiryController {
         enquiry.setCreatedAt(LocalDateTime.now());
     }
 
+    private static String firstNonBlank(Map<String, Object> body, String... keys) {
+        if (body == null) return null;
+        for (String key : keys) {
+            Object val = body.get(key);
+            if (val != null) {
+                String s = val.toString().trim();
+                if (!s.isEmpty()) return s;
+            }
+        }
+        return null;
+    }
+
     @PostMapping("/contact")
     public ResponseEntity<ApiResponse<Enquiry>> submitContact(@RequestBody Enquiry enquiry) {
         if (enquiry.getFullName() == null || enquiry.getFullName().trim().isEmpty()) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Please provide your full name."));
         }
-        if (enquiry.getEmail() == null || !enquiry.getEmail().matches("^[A-Za-z0-9+_.-]+@(.+)$")) {
+        if (enquiry.getEmail() == null || !enquiry.getEmail().trim().toLowerCase().matches(EMAIL_PATTERN)) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Please provide a valid email address."));
         }
         if (enquiry.getMessage() == null || enquiry.getMessage().trim().length() < 5) {
@@ -57,45 +70,69 @@ public class EnquiryController {
         }
 
         resetServerFields(enquiry);
+        enquiry.setEmail(enquiry.getEmail().trim().toLowerCase());
         String refCode = newReferenceCode("LICHT-CON-");
         enquiry.setReferenceCode(refCode);
         enquiry.setType("CONTACT");
 
         Enquiry saved = enquiryRepository.save(enquiry);
         ApiResponse<Enquiry> response = new ApiResponse<>(
-            true, 
-            "Your enquiry has been received successfully. A consultant will review and respond shortly.", 
-            refCode, 
+            true,
+            "Your enquiry has been received successfully. A consultant will review and respond shortly.",
+            refCode,
             saved
         );
         return ResponseEntity.ok(response);
     }
 
     @PostMapping("/employer")
-    public ResponseEntity<ApiResponse<Enquiry>> submitEmployerEnquiry(@RequestBody Enquiry enquiry) {
-        if (enquiry.getOrganisationName() == null || enquiry.getOrganisationName().trim().isEmpty()) {
+    public ResponseEntity<ApiResponse<Enquiry>> submitEmployerEnquiry(@RequestBody Map<String, Object> body) {
+        String organisationName = firstNonBlank(body, "organisationName");
+        String fullName = firstNonBlank(body, "fullName", "contactPerson");
+        String email = firstNonBlank(body, "email", "businessEmail");
+        String telephone = firstNonBlank(body, "telephone");
+        boolean privacyConsent = body != null && Boolean.TRUE.equals(body.get("privacyConsent"));
+
+        if (organisationName == null) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Company / Organisation name is required."));
         }
-        if (enquiry.getFullName() == null || enquiry.getFullName().trim().isEmpty()) {
+        if (fullName == null) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Primary contact person name is required."));
         }
-        if (enquiry.getEmail() == null || !enquiry.getEmail().matches("^[A-Za-z0-9+_.-]+@(.+)$")) {
+        if (email == null || !email.toLowerCase().matches(EMAIL_PATTERN)) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Valid work email address is required."));
         }
-        if (enquiry.getTelephone() == null || enquiry.getTelephone().trim().isEmpty()) {
+        if (telephone == null) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Contact telephone number is required."));
         }
+        if (!privacyConsent) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Please accept the UK GDPR privacy consent to submit."));
+        }
 
-        resetServerFields(enquiry);
+        Enquiry enquiry = new Enquiry();
+        enquiry.setOrganisationName(organisationName);
+        enquiry.setFullName(fullName);
+        enquiry.setEmail(email.toLowerCase());
+        enquiry.setTelephone(telephone);
+        enquiry.setSector(firstNonBlank(body, "sector"));
+        enquiry.setJobTitle(firstNonBlank(body, "jobTitle"));
+        enquiry.setNumberOfVacancies(firstNonBlank(body, "numberOfVacancies"));
+        enquiry.setWorkLocation(firstNonBlank(body, "workLocation"));
+        enquiry.setRecruitmentType(firstNonBlank(body, "recruitmentType"));
+        enquiry.setRequiredExperience(firstNonBlank(body, "requiredExperience"));
+        enquiry.setExpectedStartDate(firstNonBlank(body, "expectedStartDate"));
+        enquiry.setMessage(firstNonBlank(body, "message", "additionalNotes"));
+        enquiry.setPrivacyConsent(true);
+
         String refCode = newReferenceCode("LICHT-EMP-");
         enquiry.setReferenceCode(refCode);
         enquiry.setType("EMPLOYER_STAFFING");
 
         Enquiry saved = enquiryRepository.save(enquiry);
         ApiResponse<Enquiry> response = new ApiResponse<>(
-            true, 
-            "Staffing enquiry registered. A consultant will contact you shortly.", 
-            refCode, 
+            true,
+            "Staffing enquiry registered. A consultant will contact you shortly.",
+            refCode,
             saved
         );
         return ResponseEntity.ok(response);
@@ -116,7 +153,7 @@ public class EnquiryController {
         if (fullName == null || fullName.trim().isEmpty()) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Full name is required."));
         }
-        if (email == null || !email.matches("^[A-Za-z0-9+_.-]+@(.+)$")) {
+        if (email == null || !email.trim().toLowerCase().matches(EMAIL_PATTERN)) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Valid email address is required."));
         }
         if (telephone == null || telephone.trim().isEmpty()) {
@@ -142,9 +179,9 @@ public class EnquiryController {
         Enquiry enquiry = new Enquiry();
         enquiry.setReferenceCode(refCode);
         enquiry.setType("CV_DROP");
-        enquiry.setFullName(fullName);
+        enquiry.setFullName(fullName.trim());
         enquiry.setEmail(email.trim().toLowerCase());
-        enquiry.setTelephone(telephone);
+        enquiry.setTelephone(telephone.trim());
         enquiry.setSector(preferredSector);
         enquiry.setTargetRole(targetRole);
         enquiry.setPreferredLocation(preferredLocation);
@@ -156,9 +193,9 @@ public class EnquiryController {
 
         Enquiry saved = enquiryRepository.save(enquiry);
         ApiResponse<Enquiry> response = new ApiResponse<>(
-            true, 
-            "CV received successfully. Our placement team will review your credentials.", 
-            refCode, 
+            true,
+            "CV received successfully. Our placement team will review your credentials.",
+            refCode,
             saved
         );
         return ResponseEntity.ok(response);

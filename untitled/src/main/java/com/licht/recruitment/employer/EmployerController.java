@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -81,7 +82,17 @@ public class EmployerController {
 
         return employerRepository.findById(claims.getUserId())
                 .filter(e -> "Verified".equalsIgnoreCase(e.getVerificationStatus()))
+                .filter(e -> e.getTokenVersion() == claims.getTokenVersion())
                 .orElse(null);
+    }
+
+    private static String validateHttpUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        String trimmed = raw.trim();
+        if (!trimmed.matches("(?i)^https?://.+")) {
+            throw new IllegalArgumentException("Website URL must start with http:// or https://.");
+        }
+        return trimmed;
     }
 
     private boolean isAdmin(String authHeader) {
@@ -139,7 +150,7 @@ public class EmployerController {
         employer.setLocation(str(body, "location"));
         employer.setPostcode(str(body, "postcode"));
         employer.setRegisteredAddress(str(body, "registeredAddress"));
-        employer.setWebsite(str(body, "website"));
+        employer.setWebsite(validateHttpUrl(str(body, "website")));
         employer.setCompanyNumber(str(body, "companyNumber"));
         employer.setCqcProviderId(str(body, "cqcProviderId"));
         employer.setCqcRating(str(body, "cqcRating"));
@@ -195,7 +206,7 @@ public class EmployerController {
                     .body(ApiResponse.error("Account registration was declined: " + (employer.getRejectionReason() != null ? employer.getRejectionReason() : "Compliance requirements not met.")));
         }
 
-        String token = jwtService.generateToken(employer.getEmail(), "EMPLOYER", employer.getId());
+        String token = jwtService.generateToken(employer.getEmail(), "EMPLOYER", employer.getId(), employer.getTokenVersion());
 
         Map<String, Object> data = new HashMap<>();
         data.put("token", token);
@@ -203,6 +214,23 @@ public class EmployerController {
         data.put("verificationStatus", employer.getVerificationStatus());
 
         return ResponseEntity.ok(ApiResponse.success("Login successful. Welcome to the Employer Portal.", data));
+    }
+
+    // 2a. Employer Logout (Invalidates active JWTs)
+    @PostMapping("/logout")
+    @Transactional
+    public ResponseEntity<?> logoutEmployer(@RequestHeader(value = "Authorization", required = false) String authHeader) {
+        JwtService.TokenClaims claims = jwtService.validateToken(authHeader);
+        if (claims != null && "EMPLOYER".equalsIgnoreCase(claims.getRole())) {
+            jwtService.revokeToken(authHeader);
+            if (claims.getUserId() != null) {
+                employerRepository.findById(claims.getUserId()).ifPresent(emp -> {
+                    emp.setTokenVersion(emp.getTokenVersion() + 1);
+                    employerRepository.save(emp);
+                });
+            }
+        }
+        return ResponseEntity.ok(ApiResponse.success("Logged out successfully.", null));
     }
 
     // 2b. Upload a compliance document (verified employer, or the registration upload token)
@@ -280,14 +308,16 @@ public class EmployerController {
         Employer emp = resolveEmployer(authHeader);
         if (emp == null) return unauthorized();
 
-        if (str(updates, "contactName") != null) emp.setContactName(str(updates, "contactName"));
+        String contactName = str(updates, "contactName");
+        if (contactName != null && !contactName.trim().isEmpty()) emp.setContactName(contactName.trim());
         if (str(updates, "roleTitle") != null) emp.setRoleTitle(str(updates, "roleTitle"));
-        if (str(updates, "organisationName") != null) emp.setOrganisationName(str(updates, "organisationName"));
+        String orgName = str(updates, "organisationName");
+        if (orgName != null && !orgName.trim().isEmpty()) emp.setOrganisationName(orgName.trim());
         if (str(updates, "phone") != null) emp.setPhone(str(updates, "phone"));
         if (str(updates, "location") != null) emp.setLocation(str(updates, "location"));
         if (str(updates, "postcode") != null) emp.setPostcode(str(updates, "postcode"));
         if (str(updates, "registeredAddress") != null) emp.setRegisteredAddress(str(updates, "registeredAddress"));
-        if (str(updates, "website") != null) emp.setWebsite(str(updates, "website"));
+        if (updates != null && updates.containsKey("website")) emp.setWebsite(validateHttpUrl(str(updates, "website")));
         if (str(updates, "insurancePolicy") != null) emp.setInsurancePolicy(str(updates, "insurancePolicy"));
 
         Employer saved = employerRepository.save(emp);
@@ -306,6 +336,7 @@ public class EmployerController {
 
     // 6. Post New Job (whitelisted fields only; id, owner and status are server-controlled)
     @PostMapping("/jobs")
+    @Transactional
     public ResponseEntity<?> postJob(
             @RequestBody Map<String, Object> body,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
