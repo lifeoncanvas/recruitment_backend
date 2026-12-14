@@ -1,5 +1,6 @@
 package com.licht.recruitment.applications;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.LocalDate;
 
@@ -47,6 +48,10 @@ public class Application {
 
     @Column(columnDefinition = "TEXT")
     private String notes;
+
+    @JsonIgnore
+    @Column(columnDefinition = "TEXT")
+    private String adminRemarks;
 
     private int matchScore = 85;
     private String appliedDate = LocalDate.now().toString();
@@ -112,6 +117,9 @@ public class Application {
 
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
+
+    public String getAdminRemarks() { return adminRemarks; }
+    public void setAdminRemarks(String adminRemarks) { this.adminRemarks = adminRemarks; }
 
     public int getMatchScore() { return matchScore; }
     public void setMatchScore(int matchScore) { this.matchScore = matchScore; }

@@ -46,6 +46,12 @@ public class Enquiry {
 
     private boolean privacyConsent;
 
+    @Column(length = 40)
+    private String status = "New";
+
+    @Column(columnDefinition = "TEXT")
+    private String adminNotes;
+
     private LocalDateTime createdAt = LocalDateTime.now();
 
     public Enquiry() {}
@@ -115,6 +121,12 @@ public class Enquiry {
 
     public boolean isPrivacyConsent() { return privacyConsent; }
     public void setPrivacyConsent(boolean privacyConsent) { this.privacyConsent = privacyConsent; }
+
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+
+    public String getAdminNotes() { return adminNotes; }
+    public void setAdminNotes(String adminNotes) { this.adminNotes = adminNotes; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }

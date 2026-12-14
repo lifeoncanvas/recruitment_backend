@@ -4,7 +4,6 @@ import com.licht.recruitment.common.ApiResponse;
 import com.licht.recruitment.common.CvStorageService;
 import com.licht.recruitment.common.JwtService;
 import com.licht.recruitment.employer.Employer;
-import com.licht.recruitment.employer.EmployerController;
 import com.licht.recruitment.employer.EmployerDocument;
 import com.licht.recruitment.employer.EmployerDocumentRepository;
 import com.licht.recruitment.employer.EmployerRepository;
@@ -23,13 +22,27 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/admin")
 public class AdminController {
+
+    private static final Set<String> ADMIN_APPLICATION_STATUSES = Set.of(
+            "New", "Under Review", "Shortlisted", "Interview", "Selected", "Rejected",
+            "Application Received", "Interview Scheduled", "Offer Extended", "Placed", "Declined");
+
+    private static final Set<String> ADMIN_ENQUIRY_STATUSES = Set.of(
+            "New", "In Progress", "Contacted", "Resolved", "Closed");
+
+    private static final Set<String> ADMIN_JOB_STATUSES = Set.of("Active", "Paused", "Filled");
 
     @Autowired
     private EmployerRepository employerRepository;
@@ -66,6 +79,41 @@ public class AdminController {
     private <T> ResponseEntity<ApiResponse<T>> unauthorizedResponse() {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.error("Unauthorized: Valid administrator authorization token is required."));
+    }
+
+    @GetMapping("/dashboard")
+    public ResponseEntity<?> getDashboardSummary(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
+
+        long totalJobSeekers = candidateRepository.count();
+        long totalEmployerEnquiries = enquiryRepository.findByTypeOrderByCreatedAtDesc("EMPLOYER_STAFFING").size();
+        long totalContactEnquiries = enquiryRepository.findByTypeOrderByCreatedAtDesc("CONTACT").size();
+        List<Job> jobs = jobRepository.findAll();
+        long activeJobs = jobs.stream().filter(j -> "Active".equalsIgnoreCase(j.getStatus())).count();
+        List<Application> apps = applicationRepository.findAll();
+        long pendingApplications = apps.stream()
+                .filter(a -> {
+                    String s = a.getStatus() != null ? a.getStatus() : "";
+                    return !("Selected".equalsIgnoreCase(s) || "Placed".equalsIgnoreCase(s)
+                            || "Rejected".equalsIgnoreCase(s) || "Declined".equalsIgnoreCase(s));
+                })
+                .count();
+        List<Enquiry> recentEnquiries = enquiryRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
+        if (recentEnquiries.size() > 10) {
+            recentEnquiries = recentEnquiries.subList(0, 10);
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("totalJobSeekers", totalJobSeekers);
+        summary.put("totalEmployerEnquiries", totalEmployerEnquiries);
+        summary.put("totalContactEnquiries", totalContactEnquiries);
+        summary.put("totalJobs", jobs.size());
+        summary.put("activeJobs", activeJobs);
+        summary.put("totalApplications", apps.size());
+        summary.put("pendingApplications", pendingApplications);
+        summary.put("recentEnquiries", recentEnquiries);
+        return ResponseEntity.ok(summary);
     }
 
     @GetMapping("/employers")
@@ -169,7 +217,100 @@ public class AdminController {
     public ResponseEntity<?> getAllJobs(
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
         if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
-        return ResponseEntity.ok(jobRepository.findAll());
+        return ResponseEntity.ok(jobRepository.findAll(Sort.by(Sort.Direction.DESC, "id")));
+    }
+
+    @PostMapping("/jobs")
+    @Transactional
+    public ResponseEntity<?> createAdminJob(
+            @RequestBody Map<String, Object> payload,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
+
+        String title = strVal(payload.get("title"));
+        String location = strVal(payload.get("location"));
+        if (title.isEmpty() || location.isEmpty()) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Job title and location are required."));
+        }
+
+        Job job = new Job();
+        applyJobPayload(job, payload);
+        if (job.getCode() == null || job.getCode().isBlank()) {
+            job.setCode("LIC-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
+        }
+        String requestedStatus = strVal(payload.get("status"));
+        job.setStatus(ADMIN_JOB_STATUSES.contains(requestedStatus) ? requestedStatus : "Active");
+        job.setPostedDate(LocalDate.now().toString());
+        if (job.getCompanyName() == null || job.getCompanyName().isBlank()) {
+            job.setCompanyName("LICHT Recruitment Partner");
+        }
+
+        Job saved = jobRepository.save(job);
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("Job vacancy created successfully.", saved));
+    }
+
+    @PutMapping("/jobs/{id}")
+    @Transactional
+    public ResponseEntity<?> updateAdminJob(
+            @PathVariable Long id,
+            @RequestBody Map<String, Object> payload,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
+
+        Optional<Job> jobOpt = jobRepository.findById(id);
+        if (jobOpt.isEmpty()) return ResponseEntity.status(404).body(ApiResponse.error("Job vacancy not found."));
+
+        String title = strVal(payload.get("title"));
+        String location = strVal(payload.get("location"));
+        if (title.isEmpty() || location.isEmpty()) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Job title and location are required."));
+        }
+
+        Job job = jobOpt.get();
+        applyJobPayload(job, payload);
+        String requestedStatus = strVal(payload.get("status"));
+        if (ADMIN_JOB_STATUSES.contains(requestedStatus)) {
+            job.setStatus(requestedStatus);
+        }
+
+        Job saved = jobRepository.save(job);
+        return ResponseEntity.ok(ApiResponse.success("Job vacancy updated successfully.", saved));
+    }
+
+    @PatchMapping("/jobs/{id}/status")
+    @Transactional
+    public ResponseEntity<?> updateAdminJobStatus(
+            @PathVariable Long id,
+            @RequestBody Map<String, String> payload,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
+
+        Optional<Job> jobOpt = jobRepository.findById(id);
+        if (jobOpt.isEmpty()) return ResponseEntity.status(404).body(ApiResponse.error("Job vacancy not found."));
+
+        String status = payload != null ? payload.get("status") : null;
+        if (status == null || !ADMIN_JOB_STATUSES.contains(status)) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Status must be Active, Paused, or Filled."));
+        }
+
+        Job job = jobOpt.get();
+        job.setStatus(status);
+        Job saved = jobRepository.save(job);
+        return ResponseEntity.ok(ApiResponse.success("Job status updated to " + status + ".", saved));
+    }
+
+    @DeleteMapping("/jobs/{id}")
+    @Transactional
+    public ResponseEntity<?> deleteAdminJob(
+            @PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
+
+        if (!jobRepository.existsById(id)) {
+            return ResponseEntity.status(404).body(ApiResponse.error("Job vacancy not found."));
+        }
+        jobRepository.deleteById(id);
+        return ResponseEntity.ok(ApiResponse.success("Job vacancy deleted.", null));
     }
 
     @GetMapping("/candidates")
@@ -221,10 +362,15 @@ public class AdminController {
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
         if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
 
-        return ResponseEntity.ok(applicationRepository.findAll());
+        List<Map<String, Object>> result = applicationRepository.findAll(Sort.by(Sort.Direction.DESC, "id"))
+                .stream()
+                .map(AdminController::toAdminApplicationMap)
+                .toList();
+        return ResponseEntity.ok(result);
     }
 
     @PatchMapping("/applications/{id}/status")
+    @Transactional
     public ResponseEntity<?> updateApplicationStatus(
             @PathVariable Long id,
             @RequestBody Map<String, String> payload,
@@ -234,14 +380,142 @@ public class AdminController {
         Optional<Application> appOpt = applicationRepository.findById(id);
         if (appOpt.isEmpty()) return ResponseEntity.status(404).body(ApiResponse.error("Application not found"));
 
-        String status = payload.get("status");
-        if (status == null || !EmployerController.APPLICATION_STATUSES.contains(status)) {
+        String status = payload != null ? payload.get("status") : null;
+        if (status == null || !ADMIN_APPLICATION_STATUSES.contains(status)) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Invalid application status."));
         }
         Application app = appOpt.get();
         app.setStatus(status);
-        applicationRepository.save(app);
-        return ResponseEntity.ok(ApiResponse.success("Application status updated", app));
+        if (payload.containsKey("adminRemarks")) {
+            app.setAdminRemarks(payload.get("adminRemarks"));
+        }
+        Application saved = applicationRepository.save(app);
+        return ResponseEntity.ok(ApiResponse.success("Application status updated", toAdminApplicationMap(saved)));
+    }
+
+    @PatchMapping("/applications/{id}/remarks")
+    @Transactional
+    public ResponseEntity<?> updateApplicationRemarks(
+            @PathVariable Long id,
+            @RequestBody Map<String, String> payload,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
+
+        Optional<Application> appOpt = applicationRepository.findById(id);
+        if (appOpt.isEmpty()) return ResponseEntity.status(404).body(ApiResponse.error("Application not found"));
+
+        Application app = appOpt.get();
+        app.setAdminRemarks(payload != null ? payload.get("adminRemarks") : null);
+        Application saved = applicationRepository.save(app);
+        return ResponseEntity.ok(ApiResponse.success("Internal remarks saved.", toAdminApplicationMap(saved)));
+    }
+
+    @PatchMapping("/enquiries/{id}")
+    @Transactional
+    public ResponseEntity<?> updateEnquiry(
+            @PathVariable Long id,
+            @RequestBody Map<String, String> payload,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        if (!verifyAdminAccess(authHeader)) return unauthorizedResponse();
+
+        Optional<Enquiry> enqOpt = enquiryRepository.findById(id);
+        if (enqOpt.isEmpty()) return ResponseEntity.status(404).body(ApiResponse.error("Enquiry not found"));
+
+        Enquiry enq = enqOpt.get();
+        if (payload != null && payload.containsKey("status")) {
+            String nextStatus = payload.get("status");
+            if (nextStatus == null || !ADMIN_ENQUIRY_STATUSES.contains(nextStatus)) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Invalid enquiry status."));
+            }
+            enq.setStatus(nextStatus);
+        }
+        if (payload != null && payload.containsKey("adminNotes")) {
+            enq.setAdminNotes(payload.get("adminNotes"));
+        }
+        Enquiry saved = enquiryRepository.save(enq);
+        return ResponseEntity.ok(ApiResponse.success("Enquiry updated successfully.", saved));
+    }
+
+    private static String strVal(Object v) {
+        return v == null ? "" : v.toString().trim();
+    }
+
+    private static List<String> stringListVal(Object v) {
+        List<String> out = new ArrayList<>();
+        if (v instanceof List<?> items) {
+            for (Object item : items) {
+                String s = strVal(item);
+                if (!s.isEmpty()) out.add(s);
+            }
+        } else if (v instanceof String s && !s.isBlank()) {
+            for (String line : s.split("\\r?\\n")) {
+                if (!line.trim().isEmpty()) out.add(line.trim());
+            }
+        }
+        return out;
+    }
+
+    private static void applyJobPayload(Job job, Map<String, Object> payload) {
+        job.setTitle(strVal(payload.get("title")));
+        String sector = strVal(payload.get("sector"));
+        job.setSector(!sector.isEmpty() ? sector : "Care homes");
+        job.setLocation(strVal(payload.get("location")));
+        String contract = strVal(payload.get("contract"));
+        if (contract.isEmpty()) contract = strVal(payload.get("contractType"));
+        job.setContract(!contract.isEmpty() ? contract : "Permanent");
+        String type = strVal(payload.get("type"));
+        job.setType(!type.isEmpty() ? type : job.getContract());
+        String pay = strVal(payload.get("pay"));
+        if (pay.isEmpty()) pay = strVal(payload.get("payRate"));
+        job.setPay(!pay.isEmpty() ? pay : "Competitive");
+        String workingPattern = strVal(payload.get("workingPattern"));
+        job.setWorkingPattern(!workingPattern.isEmpty() ? workingPattern : "Full-time");
+        String shift = strVal(payload.get("shift"));
+        job.setShift(!shift.isEmpty() ? shift : job.getWorkingPattern());
+        String companyName = strVal(payload.get("companyName"));
+        if (!companyName.isEmpty()) job.setCompanyName(companyName);
+        job.setSummary(strVal(payload.get("summary")));
+        job.setRoleMeaning(strVal(payload.get("roleMeaning")));
+        job.setBeforeYouApply(strVal(payload.get("beforeYouApply")));
+        if (payload.containsKey("whatRoleInvolves")) {
+            job.setWhatRoleInvolves(stringListVal(payload.get("whatRoleInvolves")));
+        }
+        if (payload.containsKey("whatYouBring")) {
+            job.setWhatYouBring(stringListVal(payload.get("whatYouBring")));
+        }
+        if (payload.containsKey("urgentCover")) {
+            job.setUrgentCover(Boolean.TRUE.equals(payload.get("urgentCover")));
+        }
+        String code = strVal(payload.get("code"));
+        if (!code.isEmpty()) job.setCode(code);
+    }
+
+    private static Map<String, Object> toAdminApplicationMap(Application app) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", app.getId());
+        m.put("candidateId", app.getCandidateId());
+        m.put("candidateName", app.getCandidateName());
+        m.put("candidateEmail", app.getCandidateEmail());
+        m.put("candidatePhone", app.getCandidatePhone());
+        m.put("candidateLocation", app.getCandidateLocation());
+        m.put("dbsStatus", app.getDbsStatus());
+        m.put("experienceYears", app.getExperienceYears());
+        m.put("currentRole", app.getCurrentRole());
+        m.put("jobId", app.getJobId());
+        m.put("jobTitle", app.getJobTitle());
+        m.put("companyName", app.getCompanyName());
+        m.put("sector", app.getSector());
+        m.put("location", app.getLocation());
+        m.put("contractType", app.getContractType());
+        m.put("pay", app.getPay());
+        m.put("employerId", app.getEmployerId());
+        m.put("status", app.getStatus());
+        m.put("cvUsed", app.getCvUsed());
+        m.put("notes", app.getNotes());
+        m.put("adminRemarks", app.getAdminRemarks());
+        m.put("matchScore", app.getMatchScore());
+        m.put("appliedDate", app.getAppliedDate());
+        return m;
     }
 
     @GetMapping("/enquiries")

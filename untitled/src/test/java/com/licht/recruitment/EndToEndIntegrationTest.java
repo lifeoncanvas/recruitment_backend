@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -331,6 +332,26 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].email").value("sam@oakcare.co.uk"));
 
+        // Admin updates application to Interview -> Selected with internal remarks, and candidate API must not expose adminRemarks
+        mockMvc.perform(patch("/api/admin/applications/" + appId + "/status").with(ip2)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"Interview\",\"adminRemarks\":\"Strong care home references\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("Interview"))
+                .andExpect(jsonPath("$.data.adminRemarks").value("Strong care home references"));
+
+        mockMvc.perform(patch("/api/admin/applications/" + appId + "/remarks").with(ip2)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"adminRemarks\":\"Selected for placement\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.adminRemarks").value("Selected for placement"));
+
+        mockMvc.perform(get("/api/candidate/applications").with(ip2).header("Authorization", "Bearer " + candToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].adminRemarks").doesNotExist());
+
         mockMvc.perform(post("/api/auth/admin/logout").with(ip2).header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk());
         mockMvc.perform(get("/api/admin/enquiries").with(ip2).header("Authorization", "Bearer " + adminToken))
@@ -416,5 +437,121 @@ class EndToEndIntegrationTest {
                         .content("{\"code\":\"kc-emp-unknown\",\"role\":\"employer\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.data.redirectPath").value("/employer/register"));
+    }
+
+    @Test
+    void testContactFormEmailDeliveryAndFullAdminOperations() throws Exception {
+        var ip4 = (org.springframework.test.web.servlet.request.RequestPostProcessor) req -> {
+            req.setRemoteAddr("10.0.0.4");
+            return req;
+        };
+
+        // 1. Contact Us form delivers email to info@lichtrecruitmentservices.com with Reply-To & body fields
+        mockMvc.perform(post("/api/enquiries/contact").with(ip4)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fullName":"Clara Visitor","email":"clara@visitor.co.uk","telephone":"07831082965","enquiryType":"Candidate question","subject":"Shift availability","message":"Hello, looking for weekend shifts in Leeds.","privacyConsent":true}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.referenceCode").isNotEmpty());
+
+        ArgumentCaptor<MimeMessage> mailCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender, times(1)).send(mailCaptor.capture());
+        MimeMessage sentMsg = mailCaptor.getValue();
+        assertEquals("info@lichtrecruitmentservices.com", sentMsg.getAllRecipients()[0].toString());
+        assertEquals("clara@visitor.co.uk", sentMsg.getReplyTo()[0].toString());
+        assertTrue(sentMsg.getSubject().contains("Shift availability"));
+        String bodyHtml = sentMsg.getContent().toString();
+        assertTrue(bodyHtml.contains("Clara Visitor"));
+        assertTrue(bodyHtml.contains("07831082965"));
+        assertTrue(bodyHtml.contains("weekend shifts in Leeds"));
+
+        // 2. Email delivery failure returns 503 error cleanly instead of fake success
+        doThrow(new MailSendException("SMTP down")).when(mailSender).send(any(MimeMessage.class));
+        mockMvc.perform(post("/api/enquiries/contact").with(ip4)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fullName":"Failed Mail","email":"fail@visitor.co.uk","enquiryType":"Other","subject":"Test fail","message":"Testing failure handling path.","privacyConsent":true}
+                                """))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.success").value(false));
+
+        // Reset mailSender for remaining steps
+        reset(mailSender);
+        when(mailSender.createMimeMessage()).thenAnswer(inv -> new MimeMessage(Session.getInstance(new Properties())));
+
+        // 3. Unauthorized access to admin endpoints is rejected
+        mockMvc.perform(get("/api/admin/dashboard").with(ip4)).andExpect(status().isUnauthorized());
+
+        // 4. Admin login
+        MvcResult adminLogin = mockMvc.perform(post("/api/auth/admin/login").with(ip4)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@lichtrecruitmentservices.com\",\"password\":\"TestAdminSecret123!\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String adminToken = objectMapper.readTree(adminLogin.getResponse().getContentAsString()).path("data").path("token").asText();
+
+        // 5. Admin Job Management: Create -> Edit -> Unpublish (Paused) -> Publish (Active) -> Delete
+        MvcResult createdJob = mockMvc.perform(post("/api/admin/jobs").with(ip4)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"Registered Mental Health Nurse","sector":"Healthcare","location":"Manchester","contract":"Permanent","type":"Permanent","pay":"£21/hr","summary":"RMN role","whatYouBring":["Active NMC PIN"]}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("Active"))
+                .andReturn();
+        long adminJobId = objectMapper.readTree(createdJob.getResponse().getContentAsString()).path("data").path("id").asLong();
+
+        mockMvc.perform(put("/api/admin/jobs/" + adminJobId).with(ip4)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"Lead RMN","sector":"Healthcare","location":"Manchester","contract":"Permanent","pay":"£23/hr","summary":"Updated description"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.title").value("Lead RMN"));
+
+        // Unpublish -> public /api/jobs/{id} returns 404
+        mockMvc.perform(patch("/api/admin/jobs/" + adminJobId + "/status").with(ip4)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"Paused\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/jobs/" + adminJobId).with(ip4)).andExpect(status().isNotFound());
+
+        // Republish -> public /api/jobs/{id} returns 200
+        mockMvc.perform(patch("/api/admin/jobs/" + adminJobId + "/status").with(ip4)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"Active\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/jobs/" + adminJobId).with(ip4)).andExpect(status().isOk());
+
+        // 6. Admin Contact Enquiry status & notes update + Dashboard summary
+        MvcResult enqListRes = mockMvc.perform(get("/api/admin/enquiries?type=CONTACT").with(ip4)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        long enqId = objectMapper.readTree(enqListRes.getResponse().getContentAsString()).get(0).path("id").asLong();
+
+        mockMvc.perform(patch("/api/admin/enquiries/" + enqId).with(ip4)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"Contacted\",\"adminNotes\":\"Called Clara at 10:30\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("Contacted"))
+                .andExpect(jsonPath("$.data.adminNotes").value("Called Clara at 10:30"));
+
+        mockMvc.perform(get("/api/admin/dashboard").with(ip4)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalJobs").isNumber())
+                .andExpect(jsonPath("$.recentEnquiries").isArray());
+
+        // Delete job
+        mockMvc.perform(delete("/api/admin/jobs/" + adminJobId).with(ip4)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
     }
 }

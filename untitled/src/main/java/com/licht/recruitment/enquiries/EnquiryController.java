@@ -2,9 +2,12 @@ package com.licht.recruitment.enquiries;
 
 import com.licht.recruitment.common.ApiResponse;
 import com.licht.recruitment.common.CvStorageService;
+import com.licht.recruitment.common.EmailService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -25,6 +28,9 @@ public class EnquiryController {
     @Autowired
     private CvStorageService cvStorageService;
 
+    @Autowired
+    private EmailService emailService;
+
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private String newReferenceCode(String prefix) {
@@ -39,6 +45,8 @@ public class EnquiryController {
         enquiry.setId(null);
         enquiry.setCvFileName(null);
         enquiry.setCvFileUrl(null);
+        enquiry.setStatus("New");
+        enquiry.setAdminNotes(null);
         enquiry.setCreatedAt(LocalDateTime.now());
     }
 
@@ -55,12 +63,19 @@ public class EnquiryController {
     }
 
     @PostMapping("/contact")
+    @Transactional(rollbackFor = Exception.class)
     public ResponseEntity<ApiResponse<Enquiry>> submitContact(@RequestBody Enquiry enquiry) {
         if (enquiry.getFullName() == null || enquiry.getFullName().trim().isEmpty()) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Please provide your full name."));
         }
         if (enquiry.getEmail() == null || !enquiry.getEmail().trim().toLowerCase().matches(EMAIL_PATTERN)) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Please provide a valid email address."));
+        }
+        String resolvedSubject = (enquiry.getSubject() != null && !enquiry.getSubject().trim().isEmpty())
+                ? enquiry.getSubject().trim()
+                : (enquiry.getEnquiryType() != null ? enquiry.getEnquiryType().trim() : "");
+        if (resolvedSubject.isEmpty()) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Please provide an enquiry subject."));
         }
         if (enquiry.getMessage() == null || enquiry.getMessage().trim().length() < 5) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Please provide a descriptive message (at least 5 characters)."));
@@ -70,15 +85,26 @@ public class EnquiryController {
         }
 
         resetServerFields(enquiry);
+        enquiry.setFullName(enquiry.getFullName().trim());
         enquiry.setEmail(enquiry.getEmail().trim().toLowerCase());
+        enquiry.setSubject(resolvedSubject);
+        enquiry.setMessage(enquiry.getMessage().trim());
         String refCode = newReferenceCode("LICHT-CON-");
         enquiry.setReferenceCode(refCode);
         enquiry.setType("CONTACT");
 
         Enquiry saved = enquiryRepository.save(enquiry);
+        try {
+            emailService.sendContactEnquiryEmail(saved);
+        } catch (IllegalStateException ex) {
+            // Surface real email delivery error without falsely claiming success
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error(ex.getMessage()));
+        }
+
         ApiResponse<Enquiry> response = new ApiResponse<>(
             true,
-            "Your enquiry has been received successfully. A consultant will review and respond shortly.",
+            "Your enquiry has been sent to info@lichtrecruitmentservices.com successfully. A consultant will respond shortly.",
             refCode,
             saved
         );
