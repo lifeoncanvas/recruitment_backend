@@ -65,19 +65,20 @@ public class DataInitializer implements CommandLineRunner {
             Job j2 = new Job();
             j2.setCode("SW-102");
             j2.setTitle("Support Worker");
-            j2.setSector("Supported living");
+            j2.setSector("Care homes");
             j2.setLocation("Birmingham");
             j2.setType("Permanent");
             j2.setContract("Permanent");
             j2.setShift("Rotational shifts");
             j2.setWorkingPattern("Rotational shifts");
             j2.setPay("£24,000 - £27,000 / annum");
-            j2.setSummary("Empower individuals in supported living settings to build independence and life skills.");
-            j2.setRoleMeaning("Support workers assist individuals with complex needs to lead active, meaningful lives.");
+            j2.setSummary("Support residents in a care home setting to live with comfort, dignity and as much independence as possible.");
+            j2.setRoleMeaning("Support workers help care home residents with daily living, wellbeing and meaningful activity, working alongside the wider care team.");
             j2.setWhatRoleInvolves(Arrays.asList(
-                "Assisting service users with daily living activities and community outings.",
-                "Facilitating social inclusion and skill development.",
-                "Maintaining positive behavioral support plans."
+                "Assisting residents with daily living activities, personal care and mobility.",
+                "Encouraging social activities, hobbies and time with family and friends.",
+                "Following care plans, including positive behaviour support where needed.",
+                "Recording observations and sharing changes in wellbeing with the care team."
             ));
             j2.setWhatYouBring(Arrays.asList(
                 "Empathy, patience and strong resilience.",
@@ -86,31 +87,6 @@ public class DataInitializer implements CommandLineRunner {
             j2.setUrgentCover(false);
             j2.setCompanyName("Midlands Living Pathways");
             jobRepository.save(j2);
-
-            Job j3 = new Job();
-            j3.setCode("RN-103");
-            j3.setTitle("Registered General Nurse (RGN)");
-            j3.setSector("Healthcare");
-            j3.setLocation("Manchester");
-            j3.setType("Permanent");
-            j3.setContract("Permanent");
-            j3.setShift("Day or Night shifts");
-            j3.setWorkingPattern("Day or Night shifts");
-            j3.setPay("£34,000 - £41,000 / annum");
-            j3.setSummary("Provide high-standard clinical care, medication administration, and patient assessment.");
-            j3.setRoleMeaning("Registered Nurses deliver clinical oversight and acute patient management.");
-            j3.setWhatRoleInvolves(Arrays.asList(
-                "Clinical assessment, care planning and medication rounds.",
-                "Liaising with multidisciplinary teams and family members.",
-                "Mentoring junior healthcare support staff."
-            ));
-            j3.setWhatYouBring(Arrays.asList(
-                "Active NMC PIN registration.",
-                "Minimum 6 months post-registration clinical experience."
-            ));
-            j3.setUrgentCover(true);
-            j3.setCompanyName("St. Jude Healthcare Trust");
-            jobRepository.save(j3);
         }
 
         if (seedDemoAccounts && employerRepository.count() == 0) {

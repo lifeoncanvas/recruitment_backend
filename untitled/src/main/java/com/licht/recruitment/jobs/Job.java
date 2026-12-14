@@ -19,7 +19,7 @@ public class Job {
 
     private String code; // e.g. CA-101
     private String title;
-    private String sector; // 'Care homes', 'Healthcare', 'Supported living', 'Corporate'
+    private String sector; // 'Care homes', 'Healthcare'
     private String location;
     private String type; // 'Temporary', 'Permanent', 'Full time', 'Part time'
     private String shift;

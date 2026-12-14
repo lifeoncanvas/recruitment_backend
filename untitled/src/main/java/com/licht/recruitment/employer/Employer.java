@@ -52,6 +52,8 @@ public class Employer {
     private String registrationDate = LocalDate.now().toString();
 
     @JsonIgnore
+    // A database default lets this column be added to tables that already have rows
+    @Column(name = "token_version", nullable = false, columnDefinition = "integer not null default 0")
     private int tokenVersion = 0;
 
     @ElementCollection(fetch = FetchType.LAZY)
