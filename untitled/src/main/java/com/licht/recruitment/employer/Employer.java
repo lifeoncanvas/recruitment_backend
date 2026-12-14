@@ -52,6 +52,10 @@ public class Employer {
     private String registrationDate = LocalDate.now().toString();
 
     @JsonIgnore
+    @Column(name = "kingschat_id", unique = true)
+    private String kingschatId;
+
+    @JsonIgnore
     // A database default lets this column be added to tables that already have rows
     @Column(name = "token_version", nullable = false, columnDefinition = "integer not null default 0")
     private int tokenVersion = 0;
@@ -131,4 +135,7 @@ public class Employer {
 
     public int getTokenVersion() { return tokenVersion; }
     public void setTokenVersion(int tokenVersion) { this.tokenVersion = tokenVersion; }
+
+    public String getKingschatId() { return kingschatId; }
+    public void setKingschatId(String kingschatId) { this.kingschatId = kingschatId; }
 }

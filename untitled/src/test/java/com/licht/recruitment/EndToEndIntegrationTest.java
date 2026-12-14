@@ -2,6 +2,7 @@ package com.licht.recruitment;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.licht.recruitment.auth.KingsChatService;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +41,9 @@ class EndToEndIntegrationTest {
 
     @MockitoBean
     private JavaMailSender mailSender;
+
+    @MockitoBean
+    private KingsChatService kingsChatService;
 
     @BeforeEach
     void setupMailer() {
@@ -331,5 +335,86 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isOk());
         mockMvc.perform(get("/api/admin/enquiries").with(ip2).header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void testKingsChatOAuthLoginFormPostCallbackAndSecurity() throws Exception {
+        var ip3 = (org.springframework.test.web.servlet.request.RequestPostProcessor) req -> {
+            req.setRemoteAddr("10.0.0.3");
+            return req;
+        };
+
+        // 1. Form POST callback redirects browser cleanly with URL fragment
+        mockMvc.perform(post("/api/auth/kingschat/callback").with(ip3)
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .param("code", "kc-code-123")
+                        .param("origin", "nonce-abc"))
+                .andExpect(status().isSeeOther())
+                .andExpect(header().string("Location", "https://www.lichtrecruitmentservices.com/kingschat/callback#code=kc-code-123&origin=nonce-abc"));
+
+        // 2. Verified KingsChat email creates candidate account & returns JWT
+        when(kingsChatService.authenticateWithCode("kc-verified-code")).thenReturn(
+                new KingsChatService.KingsChatProfile(
+                        "kc-user-101", "Grace Nurse", "gracen", "grace.kc@example.co.uk", "+447700900555", "", true
+                )
+        );
+        MvcResult kcLogin1 = mockMvc.perform(post("/api/auth/kingschat/login").with(ip3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"kc-verified-code\",\"role\":\"candidate\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.token").isNotEmpty())
+                .andExpect(jsonPath("$.data.user.email").value("grace.kc@example.co.uk"))
+                .andExpect(jsonPath("$.data.user.kingschatId").doesNotExist())
+                .andReturn();
+
+        String graceToken = objectMapper.readTree(kcLogin1.getResponse().getContentAsString()).path("data").path("token").asText();
+        mockMvc.perform(get("/api/candidate/profile").with(ip3).header("Authorization", "Bearer " + graceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Grace Nurse"));
+
+        // 3. Phone-only KingsChat account (no email) returns needsEmail + setupToken, and blocks taking over existing email
+        when(kingsChatService.authenticateWithCode("kc-noemail-code")).thenReturn(
+                new KingsChatService.KingsChatProfile(
+                        "kc-user-202", "Sam Carer", "samc", "", "+447700900666", "", false
+                )
+        );
+        MvcResult needsEmailRes = mockMvc.perform(post("/api/auth/kingschat/login").with(ip3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"kc-noemail-code\",\"role\":\"candidate\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.needsEmail").value(true))
+                .andExpect(jsonPath("$.data.setupToken").isNotEmpty())
+                .andReturn();
+        String setupToken = objectMapper.readTree(needsEmailRes.getResponse().getContentAsString()).path("data").path("setupToken").asText();
+
+        // Attempting to claim Grace's existing email must fail with 409 Conflict
+        mockMvc.perform(post("/api/auth/kingschat/complete").with(ip3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"setupToken\":\"" + setupToken + "\",\"email\":\"grace.kc@example.co.uk\",\"fullName\":\"Sam Carer\"}"))
+                .andExpect(status().isConflict());
+
+        // New unused email succeeds and invalidates setupToken reuse
+        mockMvc.perform(post("/api/auth/kingschat/complete").with(ip3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"setupToken\":\"" + setupToken + "\",\"email\":\"sam.kc@example.co.uk\",\"fullName\":\"Sam Carer\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.token").isNotEmpty());
+
+        mockMvc.perform(post("/api/auth/kingschat/complete").with(ip3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"setupToken\":\"" + setupToken + "\",\"email\":\"sam2.kc@example.co.uk\"}"))
+                .andExpect(status().isUnauthorized());
+
+        // 4. Employer login via KingsChat requires an approved employer account
+        when(kingsChatService.authenticateWithCode("kc-emp-unknown")).thenReturn(
+                new KingsChatService.KingsChatProfile(
+                        "kc-emp-999", "Unknown Mgr", "mgr", "unknown.mgr@caregroup.co.uk", "", "", true
+                )
+        );
+        mockMvc.perform(post("/api/auth/kingschat/login").with(ip3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"kc-emp-unknown\",\"role\":\"employer\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.data.redirectPath").value("/employer/register"));
     }
 }

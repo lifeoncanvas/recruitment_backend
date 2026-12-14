@@ -12,11 +12,15 @@ import jakarta.annotation.PostConstruct;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -50,6 +54,12 @@ public class AuthController {
 
     @Autowired
     private PasswordUtil passwordUtil;
+
+    @Autowired
+    private KingsChatService kingsChatService;
+
+    @Value("${app.frontend-url:https://www.lichtrecruitmentservices.com}")
+    private String frontendUrl;
 
     @Value("${app.security.admin.email:admin@lichtrecruitmentservices.com}")
     private String configuredAdminEmail;
@@ -454,5 +464,208 @@ public class AuthController {
             jwtService.revokeToken(authHeader);
         }
         return ResponseEntity.ok(ApiResponse.success("Admin logged out successfully.", null));
+    }
+
+    // 6. KingsChat OAuth Form POST Callback (supported if Redirect URL points to backend)
+    @PostMapping(value = "/kingschat/callback", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
+    public ResponseEntity<Void> handleKingsChatFormPostCallback(
+            @RequestParam(value = "code", required = false) String code,
+            @RequestParam(value = "origin", required = false) String origin) {
+        String base = (frontendUrl != null ? frontendUrl : "https://www.lichtrecruitmentservices.com").replaceAll("/+$", "");
+        String safeCode = URLEncoder.encode(code != null ? code : "", StandardCharsets.UTF_8);
+        String safeOrigin = URLEncoder.encode(origin != null ? origin : "", StandardCharsets.UTF_8);
+        URI target = URI.create(base + "/kingschat/callback#code=" + safeCode + "&origin=" + safeOrigin);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setLocation(target);
+        return ResponseEntity.status(HttpStatus.SEE_OTHER).headers(headers).build();
+    }
+
+    // 7. Authenticate / Register via KingsChat Authorization Code
+    @PostMapping("/kingschat/login")
+    @Transactional
+    public ResponseEntity<?> loginWithKingsChat(@RequestBody Map<String, String> payload) {
+        String code = payload != null ? payload.get("code") : null;
+        String requestedRole = payload != null ? payload.get("role") : null;
+        String targetRole = "employer".equalsIgnoreCase(requestedRole) ? "employer" : "candidate";
+
+        try {
+            KingsChatService.KingsChatProfile kc = kingsChatService.authenticateWithCode(code);
+            if ("employer".equals(targetRole)) {
+                return completeEmployerKingsChatLogin(kc);
+            }
+            return completeCandidateKingsChatLogin(kc);
+        } catch (KingsChatService.KingsChatException ex) {
+            return ResponseEntity.status(ex.getStatus()).body(ApiResponse.error(ex.getMessage()));
+        }
+    }
+
+    // 8. Complete Candidate KingsChat Login when KingsChat account had no email attached
+    @PostMapping("/kingschat/complete")
+    @Transactional
+    public ResponseEntity<?> completeKingsChatRegistration(@RequestBody Map<String, String> payload) {
+        String setupToken = payload != null ? payload.get("setupToken") : null;
+        String rawEmail = payload != null ? payload.get("email") : null;
+        String rawName = payload != null ? payload.get("fullName") : null;
+        String rawPhone = payload != null ? payload.get("phone") : null;
+
+        JwtService.TokenClaims claims = jwtService.validateToken(setupToken);
+        if (claims == null || !"KINGSCHAT_SETUP".equals(claims.getRole())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(ApiResponse.error("KingsChat verification session expired. Please sign in with KingsChat again."));
+        }
+        String kcId = claims.getSubject() != null ? claims.getSubject().trim() : "";
+        if (kcId.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.error("Invalid KingsChat session."));
+        }
+        if (rawEmail == null || !rawEmail.trim().toLowerCase().matches(EMAIL_PATTERN)) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Please provide a valid email address."));
+        }
+
+        String cleanEmail = rawEmail.trim().toLowerCase();
+        Optional<Candidate> byKc = candidateRepository.findByKingschatId(kcId);
+        if (byKc.isPresent()) {
+            Candidate existing = byKc.get();
+            String token = jwtService.generateToken(existing.getEmail(), "CANDIDATE", existing.getId(), existing.getTokenVersion());
+            Map<String, Object> data = new HashMap<>();
+            data.put("token", token);
+            data.put("user", existing);
+            data.put("role", "candidate");
+            jwtService.revokeToken(setupToken);
+            return ResponseEntity.ok(ApiResponse.success("Signed in with KingsChat.", data));
+        }
+
+        // Security: never link an unverified manual email into a pre-existing account
+        if (candidateRepository.existsByEmail(cleanEmail)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error("An account with this email already exists. Please sign in with your password or reset it first."));
+        }
+
+        Candidate created = new Candidate();
+        created.setKingschatId(kcId);
+        created.setEmail(cleanEmail);
+        created.setFullName((rawName != null && !rawName.trim().isEmpty()) ? rawName.trim() : "LICHT Candidate");
+        created.setPhone(rawPhone != null && !rawPhone.trim().isEmpty() ? rawPhone.trim() : null);
+        created.setPassword(passwordUtil.hashPassword(UUID.randomUUID().toString() + UUID.randomUUID()));
+        created.setTargetSector("Care homes");
+        Candidate saved = candidateRepository.save(created);
+
+        jwtService.revokeToken(setupToken);
+        String token = jwtService.generateToken(saved.getEmail(), "CANDIDATE", saved.getId(), saved.getTokenVersion());
+        Map<String, Object> data = new HashMap<>();
+        data.put("token", token);
+        data.put("user", saved);
+        data.put("role", "candidate");
+        data.put("isNewUser", true);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success("Candidate profile created via KingsChat.", data));
+    }
+
+    private ResponseEntity<?> completeCandidateKingsChatLogin(KingsChatService.KingsChatProfile kc) {
+        Optional<Candidate> candidateOpt = candidateRepository.findByKingschatId(kc.id());
+        String cleanEmail = kc.email() != null ? kc.email().trim().toLowerCase() : "";
+
+        // Only auto-link by email when KingsChat marks the email as verified
+        if (candidateOpt.isEmpty() && !cleanEmail.isEmpty() && kc.emailVerified()) {
+            candidateOpt = candidateRepository.findByEmail(cleanEmail);
+        }
+
+        if (candidateOpt.isPresent()) {
+            Candidate candidate = candidateOpt.get();
+            if (candidate.getKingschatId() == null || candidate.getKingschatId().isEmpty()) {
+                candidate.setKingschatId(kc.id());
+                candidate = candidateRepository.save(candidate);
+            }
+            String token = jwtService.generateToken(candidate.getEmail(), "CANDIDATE", candidate.getId(), candidate.getTokenVersion());
+            Map<String, Object> data = new HashMap<>();
+            data.put("token", token);
+            data.put("user", candidate);
+            data.put("role", "candidate");
+            return ResponseEntity.ok(ApiResponse.success("Signed in with KingsChat.", data));
+        }
+
+        if (cleanEmail.isEmpty() || !cleanEmail.matches(EMAIL_PATTERN)) {
+            String setupToken = jwtService.generateToken(kc.id(), "KINGSCHAT_SETUP", 0L, 0, 10 * 60 * 1000L);
+            Map<String, Object> data = new HashMap<>();
+            data.put("needsEmail", true);
+            data.put("setupToken", setupToken);
+            data.put("role", "candidate");
+            data.put("name", !kc.name().isEmpty() ? kc.name() : kc.username());
+            data.put("username", kc.username());
+            data.put("phone", kc.phoneNumber());
+            return ResponseEntity.ok(ApiResponse.success("Please provide an email address to complete your profile.", data));
+        }
+
+        if (candidateRepository.existsByEmail(cleanEmail)) {
+            // Email existed without verified KingsChat match
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error("An account with this email already exists. Please sign in with your password first."));
+        }
+
+        Candidate created = new Candidate();
+        created.setKingschatId(kc.id());
+        created.setEmail(cleanEmail);
+        String displayName = !kc.name().isEmpty() ? kc.name() : (!kc.username().isEmpty() ? kc.username() : "LICHT Candidate");
+        created.setFullName(displayName);
+        if (kc.phoneNumber() != null && !kc.phoneNumber().isEmpty()) {
+            created.setPhone(kc.phoneNumber());
+        }
+        created.setPassword(passwordUtil.hashPassword(UUID.randomUUID().toString() + UUID.randomUUID()));
+        created.setTargetSector("Care homes");
+        Candidate saved = candidateRepository.save(created);
+
+        String token = jwtService.generateToken(saved.getEmail(), "CANDIDATE", saved.getId(), saved.getTokenVersion());
+        Map<String, Object> data = new HashMap<>();
+        data.put("token", token);
+        data.put("user", saved);
+        data.put("role", "candidate");
+        data.put("isNewUser", true);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success("Account created via KingsChat.", data));
+    }
+
+    private ResponseEntity<?> completeEmployerKingsChatLogin(KingsChatService.KingsChatProfile kc) {
+        Optional<Employer> empOpt = employerRepository.findByKingschatId(kc.id());
+        String cleanEmail = kc.email() != null ? kc.email().trim().toLowerCase() : "";
+        if (empOpt.isEmpty() && !cleanEmail.isEmpty() && kc.emailVerified()) {
+            empOpt = employerRepository.findByEmail(cleanEmail);
+        }
+
+        if (empOpt.isEmpty()) {
+            Map<String, Object> details = new HashMap<>();
+            details.put("needsRegistration", true);
+            details.put("redirectPath", "/employer/register");
+            details.put("prefillEmail", cleanEmail);
+            details.put("prefillName", !kc.name().isEmpty() ? kc.name() : kc.username());
+            Map<String, Object> body = new HashMap<>();
+            body.put("success", false);
+            body.put("message", "No verified employer account found for this KingsChat account. Please register your facility or sign in with your work email.");
+            body.put("data", details);
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body);
+        }
+
+        Employer employer = empOpt.get();
+        if ("Rejected".equalsIgnoreCase(employer.getVerificationStatus())) {
+            String reason = employer.getRejectionReason();
+            String msg = (reason != null && !reason.isBlank())
+                    ? "Your organisation's verification was declined: " + reason
+                    : "Your organisation's verification was declined. Please contact LICHT Compliance.";
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiResponse.error(msg));
+        }
+        if (!"Verified".equalsIgnoreCase(employer.getVerificationStatus())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error("Your facility registration is pending admin compliance verification."));
+        }
+
+        if (employer.getKingschatId() == null || employer.getKingschatId().isEmpty()) {
+            employer.setKingschatId(kc.id());
+            employer = employerRepository.save(employer);
+        }
+
+        String token = jwtService.generateToken(employer.getEmail(), "EMPLOYER", employer.getId(), employer.getTokenVersion());
+        Map<String, Object> data = new HashMap<>();
+        data.put("token", token);
+        data.put("employer", employer);
+        data.put("role", "employer");
+        return ResponseEntity.ok(ApiResponse.success("Employer signed in with KingsChat.", data));
     }
 }
