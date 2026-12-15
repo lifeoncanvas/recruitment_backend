@@ -53,6 +53,14 @@ public class Application {
     @Column(columnDefinition = "TEXT")
     private String adminRemarks;
 
+    // Interview options sent to the candidate: one "yyyy-MM-ddTHH:mm" (UK time) per line
+    @Column(columnDefinition = "TEXT")
+    private String interviewSlots;
+
+    // Optional interview details for the candidate (location, video link, who to ask for)
+    @Column(columnDefinition = "TEXT")
+    private String interviewDetails;
+
     private int matchScore = 85;
     private String appliedDate = LocalDate.now().toString();
 
@@ -119,6 +127,10 @@ public class Application {
     public void setNotes(String notes) { this.notes = notes; }
 
     public String getAdminRemarks() { return adminRemarks; }
+    public String getInterviewSlots() { return interviewSlots; }
+    public void setInterviewSlots(String interviewSlots) { this.interviewSlots = interviewSlots; }
+    public String getInterviewDetails() { return interviewDetails; }
+    public void setInterviewDetails(String interviewDetails) { this.interviewDetails = interviewDetails; }
     public void setAdminRemarks(String adminRemarks) { this.adminRemarks = adminRemarks; }
 
     public int getMatchScore() { return matchScore; }
