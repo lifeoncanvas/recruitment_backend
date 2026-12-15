@@ -254,58 +254,79 @@ public class KingsChatService {
             }
 
             JsonNode root = objectMapper.readTree(resp.body());
-            JsonNode profile = root.hasNonNull("profile") ? root.path("profile") : root;
-            if (profile.hasNonNull("user") && profile.path("user").isObject()) {
-                profile = profile.path("user");
-            }
-
-            String id = firstText(profile, "id", "sub", "user_id");
-            if (id.isEmpty()) {
-                id = firstText(profile, "username");
-            }
-            if (id.isEmpty()) {
-                return new ProfileLookupResult(null, false);
-            }
-
-            String name = firstText(profile, "name");
-            if (name.isEmpty()) {
-                String first = firstText(profile, "first_name", "firstName");
-                String last = firstText(profile, "last_name", "lastName");
-                name = (first + " " + last).trim();
-            }
-
-            String email = "";
-            boolean emailVerified = profile.path("is_email_verified").asBoolean(false);
-            JsonNode emailNode = profile.path("email");
-            if (emailNode.isTextual()) {
-                email = emailNode.asText("").trim();
-            } else if (emailNode.isObject()) {
-                email = firstText(emailNode, "address", "email");
-                if (emailNode.has("verified")) {
-                    emailVerified = emailNode.path("verified").asBoolean(emailVerified);
-                }
-            }
-            if ("null".equalsIgnoreCase(email)) {
-                email = "";
-            }
-            // /api/profile returns verified user account emails from KingsChat
-            if (!email.isEmpty() && !profile.has("is_email_verified") && !emailNode.has("verified")) {
-                emailVerified = true;
-            }
-
-            return new ProfileLookupResult(new KingsChatProfile(
-                    id,
-                    name,
-                    firstText(profile, "username"),
-                    email,
-                    firstText(profile, "phone_number", "phone"),
-                    firstText(profile, "avatar", "avatar_url"),
-                    emailVerified
-            ), false);
+            return new ProfileLookupResult(parseProfileJson(root), false);
         } catch (Exception ex) {
             log.warn("KingsChat profile fetch error at {}: {}", URI.create(url).getPath(), ex.getMessage());
             return new ProfileLookupResult(null, true);
         }
+    }
+
+    /**
+     * Parses both outer `profile` (which carries email & phone_number in KingsChat's /api/profile)
+     * and nested `profile.user` (which carries user_id, name, username & avatar).
+     */
+    public KingsChatProfile parseProfileJson(JsonNode root) {
+        if (root == null || root.isMissingNode() || root.isNull()) {
+            return null;
+        }
+        JsonNode profileNode = root.hasNonNull("profile") ? root.path("profile") : root;
+        JsonNode userNode = (profileNode.hasNonNull("user") && profileNode.path("user").isObject())
+                ? profileNode.path("user")
+                : profileNode;
+
+        String id = firstText(userNode, "id", "sub", "user_id");
+        if (id.isEmpty()) {
+            id = firstText(profileNode, "id", "sub", "user_id");
+        }
+        if (id.isEmpty()) {
+            id = firstText(userNode, "username");
+        }
+        if (id.isEmpty()) {
+            id = firstText(profileNode, "username");
+        }
+        if (id.isEmpty()) {
+            return null;
+        }
+
+        String name = firstText(userNode, "name");
+        if (name.isEmpty()) {
+            name = firstText(profileNode, "name");
+        }
+        if (name.isEmpty()) {
+            String first = firstText(userNode, "first_name", "firstName");
+            if (first.isEmpty()) first = firstText(profileNode, "first_name", "firstName");
+            String last = firstText(userNode, "last_name", "lastName");
+            if (last.isEmpty()) last = firstText(profileNode, "last_name", "lastName");
+            name = (first + " " + last).trim();
+        }
+
+        String email = "";
+        boolean emailVerified = profileNode.path("is_email_verified").asBoolean(
+                userNode.path("is_email_verified").asBoolean(false));
+        JsonNode emailNode = profileNode.hasNonNull("email") ? profileNode.path("email") : userNode.path("email");
+        if (emailNode.isTextual()) {
+            email = emailNode.asText("").trim();
+        } else if (emailNode.isObject()) {
+            email = firstText(emailNode, "address", "email");
+            if (emailNode.has("verified")) {
+                emailVerified = emailNode.path("verified").asBoolean(emailVerified);
+            }
+        }
+        if ("null".equalsIgnoreCase(email)) {
+            email = "";
+        }
+        if (!email.isEmpty() && !profileNode.has("is_email_verified") && !userNode.has("is_email_verified") && !emailNode.has("verified")) {
+            emailVerified = true;
+        }
+
+        String username = firstText(userNode, "username");
+        if (username.isEmpty()) username = firstText(profileNode, "username");
+        String phoneNumber = firstText(profileNode, "phone_number", "phone");
+        if (phoneNumber.isEmpty()) phoneNumber = firstText(userNode, "phone_number", "phone");
+        String avatar = firstText(userNode, "avatar", "avatar_url");
+        if (avatar.isEmpty()) avatar = firstText(profileNode, "avatar", "avatar_url");
+
+        return new KingsChatProfile(id, name, username, email, phoneNumber, avatar, emailVerified);
     }
 
     private HttpResponse<String> sendWithRetry(HttpRequest req, String operation) throws IOException, InterruptedException {

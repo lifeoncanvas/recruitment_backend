@@ -544,6 +544,29 @@ public class AuthController {
             KingsChatService.KingsChatProfile kc = (accessToken != null && !accessToken.isEmpty())
                     ? kingsChatService.authenticateWithAccessToken(accessToken)
                     : kingsChatService.authenticateWithCode(code);
+
+            // Enrich display-only name/username/phone from client SDK payload if KingsChat omitted them (never trust unverified email)
+            if (payload != null) {
+                String pFirst = payload.get("firstName") != null ? String.valueOf(payload.get("firstName")).trim() : "";
+                String pLast = payload.get("lastName") != null ? String.valueOf(payload.get("lastName")).trim() : "";
+                if ("null".equalsIgnoreCase(pFirst)) pFirst = "";
+                if ("null".equalsIgnoreCase(pLast)) pLast = "";
+                String pName = (pFirst + " " + pLast).trim();
+                String pUser = payload.get("username") != null ? String.valueOf(payload.get("username")).trim() : "";
+                String pPhone = payload.get("phone") != null ? String.valueOf(payload.get("phone")).trim() : "";
+                if ("null".equalsIgnoreCase(pUser)) pUser = "";
+                if ("null".equalsIgnoreCase(pPhone)) pPhone = "";
+                kc = new KingsChatService.KingsChatProfile(
+                        kc.id(),
+                        (kc.name() != null && !kc.name().isBlank()) ? kc.name() : pName,
+                        (kc.username() != null && !kc.username().isBlank()) ? kc.username() : pUser,
+                        kc.email(),
+                        (kc.phoneNumber() != null && !kc.phoneNumber().isBlank()) ? kc.phoneNumber() : pPhone,
+                        kc.avatar(),
+                        kc.emailVerified()
+                );
+            }
+
             if ("employer".equals(targetRole)) {
                 return completeEmployerKingsChatLogin(kc);
             }

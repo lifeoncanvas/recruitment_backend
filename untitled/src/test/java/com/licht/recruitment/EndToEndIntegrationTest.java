@@ -465,7 +465,21 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isSeeOther())
                 .andExpect(header().string("Location", "https://www.lichtrecruitmentservices.com/kingschat/callback#code=kc-code-123&origin=nonce-abc"));
 
-        // 1b. Direct kingschat-web-sdk accessToken flow
+        // 1b. Verify nested KingsChat /api/profile JSON shape ({ profile: { user: { user_id, name, username }, email, phone_number } })
+        KingsChatService realKcParser = new KingsChatService(objectMapper, "https://connect.kingsch.at", "3c807cd0-2ea4-46f2-968c-5f6e111a00a5", "");
+        JsonNode nestedKcJson = objectMapper.readTree("""
+                {"profile":{"user":{"user_id":"kc-nested-1","name":"Zoe Dalvi","username":"zoedalvi"},"gender":"FEMALE","email":"zoedalvi1902@gmail.com","phone_number":"+919309547634"}}
+                """);
+        KingsChatService.KingsChatProfile parsedNested = realKcParser.parseProfileJson(nestedKcJson);
+        assertNotNull(parsedNested);
+        assertEquals("kc-nested-1", parsedNested.id());
+        assertEquals("Zoe Dalvi", parsedNested.name());
+        assertEquals("zoedalvi", parsedNested.username());
+        assertEquals("zoedalvi1902@gmail.com", parsedNested.email());
+        assertEquals("+919309547634", parsedNested.phoneNumber());
+        assertTrue(parsedNested.emailVerified());
+
+        // 1c. Direct kingschat-web-sdk accessToken flow
         when(kingsChatService.authenticateWithAccessToken("kc-sdk-access-token")).thenReturn(
                 new KingsChatService.KingsChatProfile(
                         "kc-sdk-100", "Mary Carer", "maryc", "mary.sdk@example.co.uk", "+447700900444", "", true
