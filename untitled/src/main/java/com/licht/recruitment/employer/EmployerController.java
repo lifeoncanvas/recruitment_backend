@@ -64,9 +64,6 @@ public class EmployerController {
     @Autowired
     private EmployerDocumentRepository documentRepository;
 
-    @Autowired
-    private EmailService emailService;
-
     private static final int MAX_INTERVIEW_SLOTS = 3;
 
     /** Role of the short-lived token issued at registration; it can only upload compliance documents. */
@@ -543,17 +540,73 @@ public class EmployerController {
         app.setStatus(status);
         applicationRepository.save(app);
 
-        // Tell the candidate, but only when status changed or interview invitation was submitted
-        EmailService.DeliveryResult emailResult = changed
-                ? emailService.sendApplicationStatusEmailWithDetails(app)
-                : new EmailService.DeliveryResult(EmailService.Delivery.NOT_NEEDED, null);
+        String adminNotificationRef = null;
+        if ("Interview Scheduled".equals(status)) {
+            adminNotificationRef = recordAdminInterviewNotification(app, emp);
+        }
+
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("application", app);
-        data.put("email", emailResult.status().name());
-        if (emailResult.message() != null) {
-            data.put("emailMessage", emailResult.message());
+        data.put("inAppNotified", true);
+        if (adminNotificationRef != null) {
+            data.put("adminNotificationRef", adminNotificationRef);
         }
         return ResponseEntity.ok(ApiResponse.success("Applicant status updated", data));
+    }
+
+    private String recordAdminInterviewNotification(Application app, Employer emp) {
+        String orgName = (emp != null && emp.getOrganisationName() != null && !emp.getOrganisationName().isBlank())
+                ? emp.getOrganisationName().trim()
+                : (app.getCompanyName() != null ? app.getCompanyName() : "LICHT Employer");
+        String candidateName = app.getCandidateName() != null && !app.getCandidateName().isBlank()
+                ? app.getCandidateName().trim()
+                : "Applicant";
+        String jobTitle = app.getJobTitle() != null && !app.getJobTitle().isBlank()
+                ? app.getJobTitle().trim()
+                : "Vacancy";
+
+        List<String> formattedSlots = new ArrayList<>();
+        if (app.getInterviewSlots() != null) {
+            for (String raw : app.getInterviewSlots().split("\\R")) {
+                if (!raw.isBlank()) {
+                    formattedSlots.add(EmailService.formatInterviewSlot(raw.trim()) + " (UK time)");
+                }
+            }
+        }
+        String mode = app.getInterviewMode() != null ? app.getInterviewMode() : "Offline";
+        String location = app.getInterviewLocation() != null ? app.getInterviewLocation() : "";
+        String details = app.getInterviewDetails() != null ? app.getInterviewDetails() : "";
+
+        StringBuilder msg = new StringBuilder();
+        msg.append("Interview scheduled by ").append(orgName)
+           .append(" for ").append(candidateName)
+           .append(" (").append(jobTitle).append(").\n");
+        if (!formattedSlots.isEmpty()) {
+            msg.append("Date & Time: ").append(String.join(" | ", formattedSlots)).append("\n");
+        }
+        msg.append("Mode: ").append(mode);
+        if (!location.isEmpty()) {
+            msg.append("\n").append("Online".equalsIgnoreCase(mode) ? "Meeting Link: " : "Location: ").append(location);
+        }
+        if (!details.isEmpty()) {
+            msg.append("\nInstructions: ").append(details);
+        }
+
+        String refCode = "LICHT-INT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        Enquiry notification = new Enquiry();
+        notification.setReferenceCode(refCode);
+        notification.setType("INTERVIEW_SCHEDULED");
+        notification.setFullName(candidateName);
+        notification.setEmail(app.getCandidateEmail());
+        notification.setTelephone(app.getCandidatePhone());
+        notification.setOrganisationName(orgName);
+        notification.setJobTitle(jobTitle);
+        notification.setWorkLocation(!location.isEmpty() ? mode + ": " + location : mode);
+        notification.setSubject("Interview Scheduled: " + candidateName + " – " + jobTitle);
+        notification.setMessage(msg.toString());
+        notification.setPrivacyConsent(true);
+        enquiryRepository.save(notification);
+        return refCode;
     }
 
     // 9b. Download an applicant's CV (only for applications to the caller's own jobs)

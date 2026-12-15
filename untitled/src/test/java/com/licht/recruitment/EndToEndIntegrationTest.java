@@ -324,18 +324,16 @@ class EndToEndIntegrationTest {
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"))
                 .andExpect(header().string("X-Frame-Options", "DENY"));
 
-        // 11b. Status changes email the candidate; interview dates are required and appear in the email
+        // 11b. Status changes and interview scheduling notify candidate & admin in-app without sending SMTP emails
         clearInvocations(mailSender);
         mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
                         .header("Authorization", "Bearer " + empToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"Shortlisted\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.email").value("SENT"))
+                .andExpect(jsonPath("$.data.inAppNotified").value(true))
                 .andExpect(jsonPath("$.data.application.status").value("Shortlisted"));
-        MimeMessage shortlistMail = lastSentMail();
-        assertTrue(shortlistMail.getSubject().contains("shortlisted"), "Shortlist email subject");
-        assertEquals("info@lichtrecruitmentservices.com", ((InternetAddress) shortlistMail.getFrom()[0]).getAddress());
+        verify(mailSender, never()).send(any(MimeMessage.class));
 
         mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
                         .header("Authorization", "Bearer " + empToken)
@@ -349,9 +347,6 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isBadRequest());
 
         String slot = java.time.LocalDate.now().plusDays(10) + "T10:30";
-        String expectedFormatted = com.licht.recruitment.common.EmailService.formatInterviewSlot(slot);
-        String expectedDate = expectedFormatted.substring(0, expectedFormatted.indexOf(", "));
-        String expectedTime = expectedFormatted.substring(expectedFormatted.indexOf(", ") + 2);
         String interviewBody = "{\"status\":\"Interview Scheduled\",\"interviewSlots\":[\"" + slot + "\"],\"interviewMode\":\"Online\",\"interviewLocation\":\"https://teams.microsoft.com/l/meetup-join/licht-test\",\"interviewDetails\":\"Ask for Jane at reception\"}";
         clearInvocations(mailSender);
         mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
@@ -359,43 +354,30 @@ class EndToEndIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(interviewBody))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.email").value("SENT"))
+                .andExpect(jsonPath("$.data.inAppNotified").value(true))
+                .andExpect(jsonPath("$.data.adminNotificationRef").isNotEmpty())
+                .andExpect(jsonPath("$.data.application.status").value("Interview Scheduled"))
                 .andExpect(jsonPath("$.data.application.interviewSlots").value(slot))
                 .andExpect(jsonPath("$.data.application.interviewMode").value("Online"))
                 .andExpect(jsonPath("$.data.application.interviewLocation").value("https://teams.microsoft.com/l/meetup-join/licht-test"));
-        MimeMessage interviewMail = lastSentMail();
-        assertEquals("info@lichtrecruitmentservices.com", ((InternetAddress) interviewMail.getFrom()[0]).getAddress());
-        assertEquals("bob.carer@example.co.uk", interviewMail.getAllRecipients()[0].toString());
-        String interviewHtml = interviewMail.getContent().toString();
-        assertTrue(interviewHtml.contains("Bob Carer"), "Applicant name in interview email");
-        assertTrue(interviewHtml.contains("confirmed"), "Confirmation message in interview email");
-        assertTrue(interviewHtml.contains(expectedDate), "Interview date in email");
-        assertTrue(interviewHtml.contains(expectedTime), "Interview time in email");
-        assertTrue(interviewHtml.contains("Online"), "Interview mode in email");
-        assertTrue(interviewHtml.contains("https://teams.microsoft.com/l/meetup-join/licht-test"), "Meeting link in email");
-        assertTrue(interviewHtml.contains("Ask for Jane at reception"), "Interview instructions in email");
+        verify(mailSender, never()).send(any(MimeMessage.class));
 
-        // Email failure still saves interview scheduling and reports FAILED + safe emailMessage to employer, then retry succeeds
-        clearInvocations(mailSender);
-        doThrow(new MailSendException("535 Authentication failed")).when(mailSender).send(any(MimeMessage.class));
-        mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
-                        .header("Authorization", "Bearer " + empToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(interviewBody))
+        // Candidate sees scheduled interview details directly in their portal API
+        mockMvc.perform(get("/api/candidate/applications").with(ip2).header("Authorization", "Bearer " + candToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.application.status").value("Interview Scheduled"))
-                .andExpect(jsonPath("$.data.email").value("FAILED"))
-                .andExpect(jsonPath("$.data.emailMessage").isNotEmpty());
+                .andExpect(jsonPath("$[0].status").value("Interview Scheduled"))
+                .andExpect(jsonPath("$[0].interviewSlots").value(slot))
+                .andExpect(jsonPath("$[0].interviewMode").value("Online"))
+                .andExpect(jsonPath("$[0].interviewLocation").value("https://teams.microsoft.com/l/meetup-join/licht-test"))
+                .andExpect(jsonPath("$[0].interviewDetails").value("Ask for Jane at reception"));
 
-        reset(mailSender);
-        when(mailSender.createMimeMessage()).thenAnswer(inv -> new MimeMessage(Session.getInstance(new Properties())));
-        mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
-                        .header("Authorization", "Bearer " + empToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(interviewBody))
+        // Admin receives an INTERVIEW_SCHEDULED notification record in the Admin Portal API
+        mockMvc.perform(get("/api/admin/enquiries?type=INTERVIEW_SCHEDULED").with(ip2)
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.email").value("SENT"));
-        verify(mailSender, times(1)).send(any(MimeMessage.class));
+                .andExpect(jsonPath("$[0].fullName").value("Bob Carer"))
+                .andExpect(jsonPath("$[0].organisationName").value("Care Plus"))
+                .andExpect(jsonPath("$[0].jobTitle").value("Senior Carer"));
 
         // 12. EmployerEnquiryForm field mapping (contactPerson, businessEmail, additionalNotes)
         mockMvc.perform(post("/api/enquiries/employer").with(ip2)
