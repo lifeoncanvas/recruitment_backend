@@ -2,6 +2,7 @@ package com.licht.recruitment.employer;
 
 import com.licht.recruitment.common.ApiResponse;
 import com.licht.recruitment.common.CvStorageService;
+import com.licht.recruitment.common.EmailService;
 import com.licht.recruitment.common.JwtService;
 import com.licht.recruitment.common.PasswordUtil;
 import com.licht.recruitment.auth.LoginRequest;
@@ -23,6 +24,8 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.*;
 
 @RestController
@@ -60,6 +63,11 @@ public class EmployerController {
 
     @Autowired
     private EmployerDocumentRepository documentRepository;
+
+    @Autowired
+    private EmailService emailService;
+
+    private static final int MAX_INTERVIEW_SLOTS = 3;
 
     /** Role of the short-lived token issued at registration; it can only upload compliance documents. */
     private static final String REGISTRATION_ROLE = "EMPLOYER_REGISTRATION";
@@ -452,7 +460,7 @@ public class EmployerController {
     public ResponseEntity<?> updateApplicantStatus(
             @PathVariable Long jobId,
             @PathVariable Long applicantId,
-            @RequestBody Map<String, String> payload,
+            @RequestBody Map<String, Object> payload,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
         Employer emp = resolveEmployer(authHeader);
         boolean admin = isAdmin(authHeader);
@@ -461,14 +469,58 @@ public class EmployerController {
         Optional<Application> appOpt = ownedApplication(jobId, applicantId, emp, admin);
         if (appOpt.isEmpty()) return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Application not found"));
 
-        String status = payload.get("status");
+        String status = str(payload, "status");
         if (status == null || !APPLICATION_STATUSES.contains(status)) {
             return ResponseEntity.badRequest().body(ApiResponse.error("Invalid application status."));
         }
         Application app = appOpt.get();
+        boolean changed = !status.equals(app.getStatus());
+
+        if ("Interview Scheduled".equals(status)) {
+            // Interview options (UK time) are required so they can go in the candidate's email
+            List<String> slots = new ArrayList<>();
+            LocalDateTime now = LocalDateTime.now(ZoneId.of("Europe/London"));
+            for (String raw : strList(payload, "interviewSlots")) {
+                if (raw == null || raw.isBlank()) continue;
+                LocalDateTime when;
+                try {
+                    when = LocalDateTime.parse(raw.trim());
+                } catch (Exception ex) {
+                    return ResponseEntity.badRequest().body(ApiResponse.error("Invalid interview date or time."));
+                }
+                if (when.isBefore(now)) {
+                    return ResponseEntity.badRequest().body(ApiResponse.error("Interview dates must be in the future."));
+                }
+                String normalised = when.withSecond(0).withNano(0).toString();
+                if (!slots.contains(normalised)) slots.add(normalised);
+            }
+            if (slots.isEmpty()) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Please choose at least one interview date and time."));
+            }
+            if (slots.size() > MAX_INTERVIEW_SLOTS) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Please offer no more than " + MAX_INTERVIEW_SLOTS + " interview times."));
+            }
+            String details = Optional.ofNullable(str(payload, "interviewDetails")).map(String::trim).orElse("");
+            if (details.length() > 1000) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Interview details must be 1000 characters or fewer."));
+            }
+            String joinedSlots = String.join("\n", slots);
+            changed = changed
+                    || !joinedSlots.equals(app.getInterviewSlots())
+                    || !details.equals(Objects.toString(app.getInterviewDetails(), ""));
+            app.setInterviewSlots(joinedSlots);
+            app.setInterviewDetails(details.isEmpty() ? null : details);
+        }
+
         app.setStatus(status);
         applicationRepository.save(app);
-        return ResponseEntity.ok(ApiResponse.success("Applicant status updated", app));
+
+        // Tell the candidate, but only when something actually changed (re-selecting the same status sends nothing)
+        EmailService.Delivery email = changed ? emailService.sendApplicationStatusEmail(app) : EmailService.Delivery.NOT_NEEDED;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("application", app);
+        data.put("email", email.name());
+        return ResponseEntity.ok(ApiResponse.success("Applicant status updated", data));
     }
 
     // 9b. Download an applicant's CV (only for applications to the caller's own jobs)

@@ -2,6 +2,7 @@ package com.licht.recruitment.common;
 
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
+import com.licht.recruitment.applications.Application;
 import com.licht.recruitment.enquiries.Enquiry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,6 +14,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.util.HtmlUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * Transactional email delivery service using the official LICHT Recruitment sender address.
@@ -147,6 +153,157 @@ public class EmailService {
             log.error("Failed to deliver contact enquiry {} email: {}", enquiry.getReferenceCode(), ex.getMessage());
             throw new IllegalStateException("We could not send your enquiry email right now. Please try again shortly or call 07831 082965.", ex);
         }
+    }
+
+    /** Outcome of an application status email, so callers can tell the employer/admin what happened. */
+    public enum Delivery { SENT, NOT_NEEDED, NOT_CONFIGURED, FAILED }
+
+    private static final DateTimeFormatter INTERVIEW_FORMAT =
+            DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, h:mm a", Locale.UK);
+
+    /** Formats a stored "yyyy-MM-ddTHH:mm" interview slot for people, e.g. "Monday 21 December 2026, 10:30 am". */
+    public static String formatInterviewSlot(String slot) {
+        try {
+            return LocalDateTime.parse(slot.trim()).format(INTERVIEW_FORMAT);
+        } catch (Exception ex) {
+            return slot;
+        }
+    }
+
+    /**
+     * Tells the candidate their application status changed (Shortlisted, Interview Scheduled with the
+     * interview options, Offer, Placed, Declined...). Sent from info@lichtrecruitmentservices.com.
+     * Never throws: a mail problem must not undo the status change itself.
+     */
+    public Delivery sendApplicationStatusEmail(Application app) {
+        String status = nonBlank(app.getStatus(), "");
+        String to = sanitizeHeaderValue(nonBlank(app.getCandidateEmail(), ""));
+        String rawJob = sanitizeHeaderValue(nonBlank(app.getJobTitle(), "your application"));
+        String job = HtmlUtils.htmlEscape(rawJob);
+        String company = HtmlUtils.htmlEscape(nonBlank(app.getCompanyName(), "the employer"));
+        String name = HtmlUtils.htmlEscape(firstName(app.getCandidateName()));
+
+        String subject;
+        String heading;
+        String body;
+        switch (status) {
+            case "Under Review" -> {
+                subject = "Your application for " + rawJob + " is being reviewed";
+                heading = "Your application is being reviewed";
+                body = "<p>Thank you for applying for <strong>" + job + "</strong> with " + company + ". "
+                        + "Your application is now being reviewed, and we will let you know as soon as there is an update.</p>";
+            }
+            case "Shortlisted" -> {
+                subject = "You have been shortlisted for " + rawJob;
+                heading = "You have been shortlisted";
+                body = "<p>Good news: you have been shortlisted for <strong>" + job + "</strong> with " + company + ".</p>"
+                        + "<p>We will be in touch about the next steps. Please keep an eye on your email and phone.</p>";
+            }
+            case "Interview Scheduled", "Interview" -> {
+                subject = "Interview invitation: " + rawJob;
+                heading = "You are invited to an interview";
+                body = "<p>" + company + " would like to interview you for <strong>" + job + "</strong>.</p>"
+                        + interviewBlock(app);
+            }
+            case "Offer Extended", "Selected" -> {
+                subject = "Good news about your application for " + rawJob;
+                heading = "You have been selected";
+                body = "<p>Congratulations! " + company + " would like to offer you the role of <strong>" + job + "</strong>.</p>"
+                        + "<p>Our team will contact you shortly with the details of the offer and the next steps.</p>";
+            }
+            case "Placed" -> {
+                subject = "Congratulations on your new role: " + rawJob;
+                heading = "Congratulations on your placement";
+                body = "<p>You have been placed as <strong>" + job + "</strong> with " + company + ". "
+                        + "We will be in touch about your start date and anything you need before you begin.</p>";
+            }
+            case "Declined", "Rejected" -> {
+                subject = "Update on your application for " + rawJob;
+                heading = "An update on your application";
+                body = "<p>Thank you for your interest in <strong>" + job + "</strong> with " + company + ". "
+                        + "After careful consideration, we will not be taking your application further on this occasion.</p>"
+                        + "<p>Please do not be discouraged: your profile stays with LICHT, and we will let you know about other roles that suit you.</p>";
+            }
+            default -> {
+                return Delivery.NOT_NEEDED; // e.g. "Application Received" / "New": nothing to tell the candidate
+            }
+        }
+
+        if (to.isEmpty() || !to.contains("@")) {
+            log.warn("No valid candidate email on application {}; status email not sent", app.getId());
+            return Delivery.FAILED;
+        }
+        if (!isSmtpConfigured()) {
+            log.warn("SMTP not configured; '{}' status email for application {} not sent", status, app.getId());
+            return Delivery.NOT_CONFIGURED;
+        }
+
+        String htmlBody = """
+                <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 28px; color: #142128; background: #ffffff; border: 1px solid #e3ded5; border-radius: 12px;">
+                  <div style="border-bottom: 2px solid #a88538; padding-bottom: 14px; margin-bottom: 20px;">
+                    <h2 style="margin: 0; color: #142128; font-size: 20px;">LICHT Recruitment Services Limited</h2>
+                  </div>
+                  <h3 style="margin: 0 0 14px; font-size: 18px; color: #0a222c;">%s</h3>
+                  <div style="font-size: 15px; line-height: 1.6;">
+                    <p>Hello %s,</p>
+                    %s
+                    <p>If you have any questions, reply to this email or contact us at
+                      <a href="mailto:info@lichtrecruitmentservices.com" style="color: #a88538;">info@lichtrecruitmentservices.com</a>.</p>
+                    <p>Kind regards,<br/>The LICHT Recruitment team</p>
+                  </div>
+                  <hr style="border: none; border-top: 1px solid #ebe6dd; margin: 20px 0;" />
+                  <p style="font-size: 12px; color: #667085; margin: 0;">
+                    LICHT Recruitment Services Limited · Reliable People. Professional Recruitment.
+                  </p>
+                </div>
+                """.formatted(heading, name, body);
+
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, false, StandardCharsets.UTF_8.name());
+            helper.setFrom(new InternetAddress(fromAddress, senderName, StandardCharsets.UTF_8.name()));
+            helper.setTo(to);
+            helper.setSubject("LICHT Recruitment – " + subject);
+            helper.setText(htmlBody, true);
+            mailSender.send(message);
+            log.info("Sent '{}' status email for application {} to {}", status, app.getId(), maskEmail(to));
+            return Delivery.SENT;
+        } catch (Exception ex) {
+            log.error("Failed to send '{}' status email for application {}: {}", status, app.getId(), ex.getMessage());
+            return Delivery.FAILED;
+        }
+    }
+
+    private static String interviewBlock(Application app) {
+        List<String> slots = new ArrayList<>();
+        for (String raw : nonBlank(app.getInterviewSlots(), "").split("\\R")) {
+            if (!raw.isBlank()) slots.add(HtmlUtils.htmlEscape(formatInterviewSlot(raw)) + " (UK time)");
+        }
+        StringBuilder sb = new StringBuilder();
+        if (slots.isEmpty()) {
+            sb.append("<p>We will contact you shortly to arrange a date and time.</p>");
+        } else {
+            sb.append("<p>").append(slots.size() == 1
+                    ? "Your interview is on:"
+                    : "Please reply to this email to confirm which of these times suits you:").append("</p>");
+            sb.append("<ul style=\"padding-left: 20px; margin: 0 0 16px;\">");
+            for (String slot : slots) sb.append("<li style=\"margin-bottom: 6px;\"><strong>").append(slot).append("</strong></li>");
+            sb.append("</ul>");
+        }
+        String details = nonBlank(app.getInterviewDetails(), "");
+        if (!details.isEmpty()) {
+            sb.append("<div style=\"background: #f6f5f0; border: 1px solid #e3ded5; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;\">")
+              .append("<div style=\"font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #7d6023; font-weight: 700; margin-bottom: 4px;\">Interview details</div>")
+              .append(HtmlUtils.htmlEscape(details).replace("\n", "<br/>"))
+              .append("</div>");
+        }
+        return sb.toString();
+    }
+
+    private static String firstName(String fullName) {
+        String n = nonBlank(fullName, "there");
+        int space = n.indexOf(' ');
+        return space > 0 ? n.substring(0, space) : n;
     }
 
     private static String nonBlank(String val, String fallback) {

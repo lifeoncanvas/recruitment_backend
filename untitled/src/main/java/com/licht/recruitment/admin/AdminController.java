@@ -2,6 +2,7 @@ package com.licht.recruitment.admin;
 
 import com.licht.recruitment.common.ApiResponse;
 import com.licht.recruitment.common.CvStorageService;
+import com.licht.recruitment.common.EmailService;
 import com.licht.recruitment.common.JwtService;
 import com.licht.recruitment.employer.Employer;
 import com.licht.recruitment.employer.EmployerDocument;
@@ -67,6 +68,9 @@ public class AdminController {
 
     @Autowired
     private EmployerDocumentRepository documentRepository;
+
+    @Autowired
+    private EmailService emailService;
 
     private boolean verifyAdminAccess(String authHeader) {
         if (authHeader == null || authHeader.trim().isEmpty()) {
@@ -385,12 +389,18 @@ public class AdminController {
             return ResponseEntity.badRequest().body(ApiResponse.error("Invalid application status."));
         }
         Application app = appOpt.get();
+        boolean changed = !status.equals(app.getStatus());
         app.setStatus(status);
         if (payload.containsKey("adminRemarks")) {
             app.setAdminRemarks(payload.get("adminRemarks"));
         }
         Application saved = applicationRepository.save(app);
-        return ResponseEntity.ok(ApiResponse.success("Application status updated", toAdminApplicationMap(saved)));
+
+        // Tell the candidate about a new status (not when only the remarks were re-saved)
+        EmailService.Delivery email = changed ? emailService.sendApplicationStatusEmail(saved) : EmailService.Delivery.NOT_NEEDED;
+        Map<String, Object> data = toAdminApplicationMap(saved);
+        data.put("email", email.name());
+        return ResponseEntity.ok(ApiResponse.success("Application status updated", data));
     }
 
     @PatchMapping("/applications/{id}/remarks")
@@ -513,6 +523,8 @@ public class AdminController {
         m.put("cvUsed", app.getCvUsed());
         m.put("notes", app.getNotes());
         m.put("adminRemarks", app.getAdminRemarks());
+        m.put("interviewSlots", app.getInterviewSlots());
+        m.put("interviewDetails", app.getInterviewDetails());
         m.put("matchScore", app.getMatchScore());
         m.put("appliedDate", app.getAppliedDate());
         return m;

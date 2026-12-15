@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.licht.recruitment.auth.KingsChatService;
 import jakarta.mail.Session;
+import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,12 @@ class EndToEndIntegrationTest {
     void setupMailer() {
         reset(mailSender);
         when(mailSender.createMimeMessage()).thenAnswer(inv -> new MimeMessage(Session.getInstance(new Properties())));
+    }
+
+    private MimeMessage lastSentMail() {
+        ArgumentCaptor<MimeMessage> captor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender, atLeastOnce()).send(captor.capture());
+        return captor.getValue();
     }
 
     private String captureLastOtpFromMail() throws Exception {
@@ -316,6 +323,54 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"))
                 .andExpect(header().string("X-Frame-Options", "DENY"));
+
+        // 11b. Status changes email the candidate; interview dates are required and appear in the email
+        clearInvocations(mailSender);
+        mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
+                        .header("Authorization", "Bearer " + empToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"Shortlisted\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.email").value("SENT"))
+                .andExpect(jsonPath("$.data.application.status").value("Shortlisted"));
+        MimeMessage shortlistMail = lastSentMail();
+        assertTrue(shortlistMail.getSubject().contains("shortlisted"), "Shortlist email subject");
+        assertEquals("info@lichtrecruitmentservices.com", ((InternetAddress) shortlistMail.getFrom()[0]).getAddress());
+
+        mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
+                        .header("Authorization", "Bearer " + empToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"Interview Scheduled\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
+                        .header("Authorization", "Bearer " + empToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"Interview Scheduled\",\"interviewSlots\":[\"2020-01-01T10:00\"]}"))
+                .andExpect(status().isBadRequest());
+
+        String slot = java.time.LocalDate.now().plusDays(10) + "T10:30";
+        String interviewBody = "{\"status\":\"Interview Scheduled\",\"interviewSlots\":[\"" + slot + "\"],\"interviewDetails\":\"Ask for Jane at reception\"}";
+        clearInvocations(mailSender);
+        mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
+                        .header("Authorization", "Bearer " + empToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(interviewBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.email").value("SENT"))
+                .andExpect(jsonPath("$.data.application.interviewSlots").value(slot));
+        String interviewHtml = lastSentMail().getContent().toString();
+        assertTrue(interviewHtml.contains(com.licht.recruitment.common.EmailService.formatInterviewSlot(slot)), "Interview date in email");
+        assertTrue(interviewHtml.contains("Ask for Jane at reception"), "Interview details in email");
+
+        // Re-saving the same interview sends no second email
+        clearInvocations(mailSender);
+        mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
+                        .header("Authorization", "Bearer " + empToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(interviewBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.email").value("NOT_NEEDED"));
+        verify(mailSender, never()).send(any(MimeMessage.class));
 
         // 12. EmployerEnquiryForm field mapping (contactPerson, businessEmail, additionalNotes)
         mockMvc.perform(post("/api/enquiries/employer").with(ip2)

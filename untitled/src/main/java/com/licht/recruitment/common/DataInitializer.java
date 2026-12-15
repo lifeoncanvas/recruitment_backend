@@ -32,9 +32,14 @@ public class DataInitializer implements CommandLineRunner {
     @Value("${app.seed.demo-accounts:false}")
     private boolean seedDemoAccounts;
 
+    // Sample vacancies (with made-up company names) would show publicly on Find a Job,
+    // so they are only created when explicitly enabled for local development
+    @Value("${app.seed.demo-jobs:false}")
+    private boolean seedDemoJobs;
+
     @Override
     public void run(String... args) throws Exception {
-        if (jobRepository.count() == 0) {
+        if (seedDemoJobs && jobRepository.count() == 0) {
             Job j1 = new Job();
             j1.setCode("CA-101");
             j1.setTitle("Care Assistant");
