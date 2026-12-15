@@ -165,6 +165,7 @@ public class EmployerController {
         employer.setDocumentsVerified(false);
 
         Employer saved = employerRepository.save(employer);
+        emailService.sendEmployerWelcomeEmail(saved);
 
         // No portal token is issued: the account cannot be used until an admin verifies it.
         // A one-hour upload token lets the registrant attach compliance documents for review.
@@ -381,6 +382,10 @@ public class EmployerController {
             saved.setCode("LJ-" + saved.getId());
             saved = jobRepository.save(saved);
         }
+        emailService.sendJobPostedConfirmationEmail(emp, saved);
+        if (saved.getSector() != null && !saved.getSector().isBlank()) {
+            emailService.sendNewJobAlertToCandidates(saved, candidateRepository.findByTargetSectorIgnoreCase(saved.getSector().trim()));
+        }
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success("Job posted successfully", saved));
     }
@@ -543,6 +548,9 @@ public class EmployerController {
         String adminNotificationRef = null;
         if ("Interview Scheduled".equals(status)) {
             adminNotificationRef = recordAdminInterviewNotification(app, emp);
+        } else if (changed) {
+            // Send non-blocking job application status update email (e.g. Shortlisted, Offer Extended, Placed)
+            emailService.sendApplicationStatusEmail(app);
         }
 
         Map<String, Object> data = new LinkedHashMap<>();

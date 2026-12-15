@@ -319,6 +319,7 @@ public class AuthController {
             return ResponseEntity.badRequest().body(ApiResponse.error("Invalid or expired OTP verification code."));
         }
 
+        emailService.sendPasswordResetConfirmationEmail(cleanEmail);
         return ResponseEntity.ok(ApiResponse.success("Your password has been successfully reset. You may now sign in.", null));
     }
 
@@ -376,6 +377,7 @@ public class AuthController {
         candidate.setCertifications(request.getCertifications() != null ? new ArrayList<>(request.getCertifications()) : new ArrayList<>());
 
         Candidate saved = candidateRepository.save(candidate);
+        emailService.sendCandidateWelcomeEmail(saved);
 
         String token = jwtService.generateToken(saved.getEmail(), "CANDIDATE", saved.getId(), saved.getTokenVersion());
 
@@ -600,6 +602,7 @@ public class AuthController {
         created.setPassword(passwordUtil.hashPassword(UUID.randomUUID().toString() + UUID.randomUUID()));
         created.setTargetSector("Care homes");
         Candidate saved = candidateRepository.save(created);
+        emailService.sendCandidateWelcomeEmail(saved);
 
         jwtService.revokeToken(setupToken);
         String token = jwtService.generateToken(saved.getEmail(), "CANDIDATE", saved.getId(), saved.getTokenVersion());
@@ -671,6 +674,7 @@ public class AuthController {
         created.setPassword(passwordUtil.hashPassword(UUID.randomUUID().toString() + UUID.randomUUID()));
         created.setTargetSector("Care homes");
         Candidate saved = candidateRepository.save(created);
+        emailService.sendCandidateWelcomeEmail(saved);
 
         String token = jwtService.generateToken(saved.getEmail(), "CANDIDATE", saved.getId(), saved.getTokenVersion());
         Map<String, Object> data = new HashMap<>();

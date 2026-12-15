@@ -6,7 +6,9 @@ import jakarta.mail.internet.MimeMessage;
 import com.licht.recruitment.applications.Application;
 import com.licht.recruitment.candidate.Candidate;
 import com.licht.recruitment.candidate.CandidateRepository;
+import com.licht.recruitment.employer.Employer;
 import com.licht.recruitment.enquiries.Enquiry;
+import com.licht.recruitment.jobs.Job;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,6 +59,9 @@ public class EmailService {
 
     @Value("${app.mail.contact-recipient:info@lichtrecruitmentservices.com}")
     private String contactRecipient;
+
+    @Value("${app.frontend-url:https://www.lichtrecruitmentservices.com}")
+    private String frontendUrl;
 
     @PostConstruct
     void configureMailTransport() {
@@ -443,6 +448,240 @@ public class EmailService {
             return "Unable to connect to SMTP server (" + cls + ").";
         }
         return "Email delivery failed (" + cls + ").";
+    }
+
+    public Delivery sendCandidateWelcomeEmail(Candidate candidate) {
+        if (candidate == null) return Delivery.NOT_NEEDED;
+        String portalUrl = HtmlUtils.htmlEscape(portalBaseUrl() + "/profile");
+        String body = "<p>Welcome to <strong>LICHT Recruitment Services</strong>! Your candidate account has been created successfully.</p>"
+                + "<p>You can now sign in to your Candidate Portal to upload your CV, complete your compliance details (DBS &amp; Right to Work), browse healthcare vacancies across the UK, and track your applications.</p>"
+                + "<p><a href=\"" + portalUrl + "\" style=\"display: inline-block; padding: 10px 20px; background: #0a222c; color: #ffffff; text-decoration: none; border-radius: 999px; font-weight: 600;\">Open Candidate Portal</a></p>";
+        return sendBrandedNotification(
+                candidate.getEmail(),
+                "Welcome to Your Candidate Account",
+                "Welcome to LICHT Recruitment",
+                firstName(candidate.getFullName()),
+                body,
+                "candidate-welcome:" + candidate.getId()
+        );
+    }
+
+    public Delivery sendEmployerWelcomeEmail(Employer employer) {
+        if (employer == null) return Delivery.NOT_NEEDED;
+        String org = HtmlUtils.htmlEscape(nonBlank(employer.getOrganisationName(), "your organisation"));
+        String portalUrl = HtmlUtils.htmlEscape(portalBaseUrl() + "/employer/login");
+        String body = "<p>Thank you for registering <strong>" + org + "</strong> with LICHT Recruitment Services.</p>"
+                + "<p>Your employer account is currently <strong>pending compliance verification</strong>. Once our compliance desk verifies your uploaded documents, you will be notified and can immediately post vacancies, review candidate CVs, and shortlist applicants.</p>"
+                + "<p><a href=\"" + portalUrl + "\" style=\"display: inline-block; padding: 10px 20px; background: #0a222c; color: #ffffff; text-decoration: none; border-radius: 999px; font-weight: 600;\">Go to Employer Portal</a></p>";
+        return sendBrandedNotification(
+                employer.getEmail(),
+                "Employer Registration Received – " + nonBlank(employer.getOrganisationName(), "LICHT Partner"),
+                "Employer Registration Received",
+                firstName(employer.getContactName()),
+                body,
+                "employer-welcome:" + employer.getId()
+        );
+    }
+
+    public Delivery sendEmployerVerificationEmail(Employer employer, boolean approved) {
+        if (employer == null) return Delivery.NOT_NEEDED;
+        String org = HtmlUtils.htmlEscape(nonBlank(employer.getOrganisationName(), "your organisation"));
+        String portalUrl = HtmlUtils.htmlEscape(portalBaseUrl() + "/employer/login");
+        if (approved) {
+            String body = "<p>Good news! <strong>" + org + "</strong> has been verified by the LICHT Recruitment compliance team.</p>"
+                    + "<p>You can now sign in to your Employer Portal to post job vacancies, review verified candidate CVs, and manage applications.</p>"
+                    + "<p><a href=\"" + portalUrl + "\" style=\"display: inline-block; padding: 10px 20px; background: #0a222c; color: #ffffff; text-decoration: none; border-radius: 999px; font-weight: 600;\">Sign In to Employer Portal</a></p>";
+            return sendBrandedNotification(
+                    employer.getEmail(),
+                    "Employer Account Verified – " + nonBlank(employer.getOrganisationName(), "LICHT Partner"),
+                    "Your Employer Account Is Verified",
+                    firstName(employer.getContactName()),
+                    body,
+                    "employer-approved:" + employer.getId()
+            );
+        }
+        String reason = HtmlUtils.htmlEscape(nonBlank(employer.getRejectionReason(), "Compliance requirements could not be verified at this time."));
+        String body = "<p>Your employer registration for <strong>" + org + "</strong> was not approved following compliance review.</p>"
+                + "<div style=\"background: #f6f5f0; border: 1px solid #e3ded5; border-radius: 8px; padding: 12px 14px; margin: 14px 0;\"><strong>Reason:</strong> " + reason + "</div>"
+                + "<p>Please reply to this email or contact our team at info@lichtrecruitmentservices.com if you wish to provide updated documents.</p>";
+        return sendBrandedNotification(
+                employer.getEmail(),
+                "Update on Your Employer Registration – " + nonBlank(employer.getOrganisationName(), "LICHT Partner"),
+                "Employer Registration Update",
+                firstName(employer.getContactName()),
+                body,
+                "employer-rejected:" + employer.getId()
+        );
+    }
+
+    public Delivery sendPasswordResetConfirmationEmail(String toEmail) {
+        String body = "<p>Your LICHT Recruitment account password was reset successfully.</p>"
+                + "<p>If you did not make this change, please contact us immediately at <a href=\"mailto:info@lichtrecruitmentservices.com\" style=\"color: #a88538;\">info@lichtrecruitmentservices.com</a> or call 07831 082965.</p>";
+        return sendBrandedNotification(
+                toEmail,
+                "Your Password Has Been Reset",
+                "Password Updated Successfully",
+                "there",
+                body,
+                "password-reset-confirm"
+        );
+    }
+
+    public Delivery sendApplicationSubmittedCandidateEmail(Application app) {
+        if (app == null) return Delivery.NOT_NEEDED;
+        String jobTitle = HtmlUtils.htmlEscape(nonBlank(app.getJobTitle(), "the vacancy"));
+        String company = HtmlUtils.htmlEscape(nonBlank(app.getCompanyName(), "the employer"));
+        String location = HtmlUtils.htmlEscape(nonBlank(app.getLocation(), "UK"));
+        String portalUrl = HtmlUtils.htmlEscape(portalBaseUrl() + "/profile");
+        String body = "<p>Your application for <strong>" + jobTitle + "</strong> (" + location + ") with <strong>" + company + "</strong> has been received.</p>"
+                + "<p>You can track live updates on your application inside your Candidate Portal.</p>"
+                + "<p><a href=\"" + portalUrl + "\" style=\"display: inline-block; padding: 10px 20px; background: #0a222c; color: #ffffff; text-decoration: none; border-radius: 999px; font-weight: 600;\">Track Application</a></p>";
+        return sendBrandedNotification(
+                app.getCandidateEmail(),
+                "Application Submitted: " + nonBlank(app.getJobTitle(), "Vacancy"),
+                "Application Received",
+                firstName(app.getCandidateName()),
+                body,
+                "application-candidate:" + app.getId()
+        );
+    }
+
+    public Delivery sendNewApplicantEmployerEmail(Employer employer, Application app) {
+        if (employer == null || app == null) return Delivery.NOT_NEEDED;
+        String jobTitle = HtmlUtils.htmlEscape(nonBlank(app.getJobTitle(), "your vacancy"));
+        String candName = HtmlUtils.htmlEscape(nonBlank(app.getCandidateName(), "A candidate"));
+        String dbs = HtmlUtils.htmlEscape(nonBlank(app.getDbsStatus(), "Not provided"));
+        String portalUrl = HtmlUtils.htmlEscape(portalBaseUrl() + "/employer");
+        String body = "<p><strong>" + candName + "</strong> has applied for your vacancy <strong>" + jobTitle + "</strong>.</p>"
+                + "<div style=\"background: #f6f5f0; border: 1px solid #e3ded5; border-radius: 8px; padding: 12px 14px; margin: 14px 0;\">"
+                + "<div><strong>Applicant:</strong> " + candName + "</div>"
+                + "<div><strong>DBS Status:</strong> " + dbs + "</div>"
+                + "<div><strong>CV File:</strong> " + HtmlUtils.htmlEscape(nonBlank(app.getCvUsed(), "Attached")) + "</div>"
+                + "</div>"
+                + "<p><a href=\"" + portalUrl + "\" style=\"display: inline-block; padding: 10px 20px; background: #0a222c; color: #ffffff; text-decoration: none; border-radius: 999px; font-weight: 600;\">Review in Employer Portal</a></p>";
+        return sendBrandedNotification(
+                employer.getEmail(),
+                "New Applicant for " + nonBlank(app.getJobTitle(), "Vacancy") + ": " + nonBlank(app.getCandidateName(), "Candidate"),
+                "New Job Application Received",
+                firstName(employer.getContactName()),
+                body,
+                "application-employer:" + app.getId()
+        );
+    }
+
+    public Delivery sendJobPostedConfirmationEmail(Employer employer, Job job) {
+        if (employer == null || job == null) return Delivery.NOT_NEEDED;
+        String title = HtmlUtils.htmlEscape(nonBlank(job.getTitle(), "Vacancy"));
+        String location = HtmlUtils.htmlEscape(nonBlank(job.getLocation(), "UK"));
+        String code = HtmlUtils.htmlEscape(nonBlank(job.getCode(), ""));
+        String portalUrl = HtmlUtils.htmlEscape(portalBaseUrl() + "/employer");
+        String body = "<p>Your job vacancy <strong>" + title + "</strong> (" + location + (code.isEmpty() ? "" : " · Ref: " + code) + ") is now live on LICHT Recruitment Services.</p>"
+                + "<p>Qualified healthcare candidates can now view and apply to this role. You will be notified as applications arrive.</p>"
+                + "<p><a href=\"" + portalUrl + "\" style=\"display: inline-block; padding: 10px 20px; background: #0a222c; color: #ffffff; text-decoration: none; border-radius: 999px; font-weight: 600;\">Manage Vacancies</a></p>";
+        return sendBrandedNotification(
+                employer.getEmail(),
+                "Job Vacancy Published: " + nonBlank(job.getTitle(), "Vacancy"),
+                "Your Job Vacancy Is Live",
+                firstName(employer.getContactName()),
+                body,
+                "job-posted:" + job.getId()
+        );
+    }
+
+    public int sendNewJobAlertToCandidates(Job job, List<Candidate> candidates) {
+        if (job == null || candidates == null || candidates.isEmpty() || !isSmtpConfigured()) {
+            return 0;
+        }
+        String rawTitle = nonBlank(job.getTitle(), "Healthcare Role");
+        String rawLoc = nonBlank(job.getLocation(), "UK");
+        String title = HtmlUtils.htmlEscape(rawTitle);
+        String company = HtmlUtils.htmlEscape(nonBlank(job.getCompanyName(), "LICHT Partner"));
+        String location = HtmlUtils.htmlEscape(rawLoc);
+        String sector = HtmlUtils.htmlEscape(nonBlank(job.getSector(), "Healthcare"));
+        String pay = HtmlUtils.htmlEscape(nonBlank(job.getPay(), "Competitive"));
+        String jobUrl = HtmlUtils.htmlEscape(portalBaseUrl() + "/opportunities/" + job.getId());
+        int sent = 0;
+        for (Candidate cand : candidates) {
+            if (cand == null || cand.getEmail() == null || !cand.getEmail().contains("@")) continue;
+            String body = "<p>A new <strong>" + sector + "</strong> opportunity matching your profile has just been posted on LICHT Recruitment:</p>"
+                    + "<div style=\"background: #f6f5f0; border: 1px solid #e3ded5; border-radius: 8px; padding: 12px 14px; margin: 14px 0;\">"
+                    + "<div><strong>Role:</strong> " + title + "</div>"
+                    + "<div><strong>Employer:</strong> " + company + "</div>"
+                    + "<div><strong>Location:</strong> " + location + "</div>"
+                    + "<div><strong>Pay:</strong> " + pay + "</div>"
+                    + "</div>"
+                    + "<p><a href=\"" + jobUrl + "\" style=\"display: inline-block; padding: 10px 20px; background: #0a222c; color: #ffffff; text-decoration: none; border-radius: 999px; font-weight: 600;\">View Vacancy &amp; Apply</a></p>";
+            if (sendBrandedNotification(
+                    cand.getEmail(),
+                    "New Job Alert: " + rawTitle + " (" + rawLoc + ")",
+                    "New Job Opportunity For You",
+                    firstName(cand.getFullName()),
+                    body,
+                    "job-alert:" + job.getId() + ":cand:" + cand.getId()) == Delivery.SENT) {
+                sent++;
+            }
+        }
+        return sent;
+    }
+
+    private Delivery sendBrandedNotification(
+            String rawTo,
+            String rawSubject,
+            String heading,
+            String greetingName,
+            String bodyHtml,
+            String logContext) {
+        String to = sanitizeHeaderValue(nonBlank(rawTo, ""));
+        if (to.isEmpty() || !to.contains("@")) {
+            return Delivery.FAILED;
+        }
+        if (!isSmtpConfigured()) {
+            log.debug("SMTP not configured; skipping {} email", logContext);
+            return Delivery.NOT_CONFIGURED;
+        }
+
+        String safeHeading = HtmlUtils.htmlEscape(nonBlank(heading, "LICHT Recruitment Notification"));
+        String safeGreeting = HtmlUtils.htmlEscape(nonBlank(greetingName, "there"));
+        String safeSubject = sanitizeHeaderValue(nonBlank(rawSubject, "Notification"));
+        String htmlBody = """
+                <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 28px; color: #142128; background: #ffffff; border: 1px solid #e3ded5; border-radius: 12px;">
+                  <div style="border-bottom: 2px solid #a88538; padding-bottom: 14px; margin-bottom: 20px;">
+                    <h2 style="margin: 0; color: #142128; font-size: 20px;">LICHT Recruitment Services Limited</h2>
+                  </div>
+                  <h3 style="margin: 0 0 14px; font-size: 18px; color: #0a222c;">%s</h3>
+                  <div style="font-size: 15px; line-height: 1.6;">
+                    <p>Hello %s,</p>
+                    %s
+                    <p>If you have any questions, reply to this email or contact us at
+                      <a href="mailto:info@lichtrecruitmentservices.com" style="color: #a88538;">info@lichtrecruitmentservices.com</a>.</p>
+                    <p>Kind regards,<br/>The LICHT Recruitment team</p>
+                  </div>
+                  <hr style="border: none; border-top: 1px solid #ebe6dd; margin: 20px 0;" />
+                  <p style="font-size: 12px; color: #667085; margin: 0;">
+                    LICHT Recruitment Services Limited · Reliable People. Professional Recruitment.
+                  </p>
+                </div>
+                """.formatted(safeHeading, safeGreeting, bodyHtml);
+
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, false, StandardCharsets.UTF_8.name());
+            helper.setFrom(new InternetAddress(fromAddress, senderName, StandardCharsets.UTF_8.name()));
+            helper.setTo(to);
+            helper.setSubject("LICHT Recruitment – " + safeSubject);
+            helper.setText(htmlBody, true);
+            mailSender.send(message);
+            log.info("Sent {} email via {} to {}", logContext, fromAddress, maskEmail(to));
+            return Delivery.SENT;
+        } catch (Exception ex) {
+            log.error("Failed to send {} email to {}: {}", logContext, maskEmail(to), describeMailFailure(ex));
+            return Delivery.FAILED;
+        }
+    }
+
+    private String portalBaseUrl() {
+        String base = nonBlank(frontendUrl, "https://www.lichtrecruitmentservices.com");
+        return base.replaceAll("/+$", "");
     }
 
     private static String firstName(String fullName) {

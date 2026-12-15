@@ -2,6 +2,7 @@ package com.licht.recruitment.admin;
 
 import com.licht.recruitment.common.ApiResponse;
 import com.licht.recruitment.common.CvStorageService;
+import com.licht.recruitment.common.EmailService;
 import com.licht.recruitment.common.JwtService;
 import com.licht.recruitment.employer.Employer;
 import com.licht.recruitment.employer.EmployerDocument;
@@ -67,6 +68,9 @@ public class AdminController {
 
     @Autowired
     private EmployerDocumentRepository documentRepository;
+
+    @Autowired
+    private EmailService emailService;
 
     private boolean verifyAdminAccess(String authHeader) {
         if (authHeader == null || authHeader.trim().isEmpty()) {
@@ -143,6 +147,7 @@ public class AdminController {
         emp.setDocumentsVerified(true);
         emp.setRejectionReason(null);
         employerRepository.save(emp);
+        emailService.sendEmployerVerificationEmail(emp, true);
 
         return ResponseEntity.ok(ApiResponse.success("Employer approved and verified successfully", emp));
     }
@@ -165,6 +170,7 @@ public class AdminController {
             emp.setRejectionReason(payload.get("reason"));
         }
         employerRepository.save(emp);
+        emailService.sendEmployerVerificationEmail(emp, false);
 
         return ResponseEntity.ok(ApiResponse.success("Employer status set to Rejected", emp));
     }
@@ -246,6 +252,9 @@ public class AdminController {
         }
 
         Job saved = jobRepository.save(job);
+        if ("Active".equalsIgnoreCase(saved.getStatus()) && saved.getSector() != null && !saved.getSector().isBlank()) {
+            emailService.sendNewJobAlertToCandidates(saved, candidateRepository.findByTargetSectorIgnoreCase(saved.getSector().trim()));
+        }
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("Job vacancy created successfully.", saved));
     }
 

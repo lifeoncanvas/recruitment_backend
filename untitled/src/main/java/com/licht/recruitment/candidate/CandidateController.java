@@ -1,7 +1,9 @@
 package com.licht.recruitment.candidate;
 
 import com.licht.recruitment.common.ApiResponse;
+import com.licht.recruitment.common.EmailService;
 import com.licht.recruitment.common.JwtService;
+import com.licht.recruitment.employer.EmployerRepository;
 import com.licht.recruitment.jobs.Job;
 import com.licht.recruitment.jobs.JobRepository;
 import com.licht.recruitment.applications.Application;
@@ -31,6 +33,12 @@ public class CandidateController {
 
     @Autowired
     private JobRepository jobRepository;
+
+    @Autowired
+    private EmployerRepository employerRepository;
+
+    @Autowired
+    private EmailService emailService;
 
     @Autowired
     private JwtService jwtService;
@@ -256,6 +264,11 @@ public class CandidateController {
         app.setNotes(notes);
 
         Application saved = applicationRepository.save(app);
+        emailService.sendApplicationSubmittedCandidateEmail(saved);
+        if (job.getEmployerId() != null) {
+            employerRepository.findById(job.getEmployerId())
+                    .ifPresent(emp -> emailService.sendNewApplicantEmployerEmail(emp, saved));
+        }
         return ResponseEntity.ok(ApiResponse.success("Application submitted successfully", saved));
     }
 
