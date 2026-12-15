@@ -365,13 +365,32 @@ class EndToEndIntegrationTest {
             return req;
         };
 
-        // 1. Form POST callback redirects browser cleanly with URL fragment
+        // 1. Form POST callback redirects browser cleanly with URL fragment, and verification ping passes
+        mockMvc.perform(post("/api/auth/kingschat/callback").with(ip3)
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .param("origin", "kingschat-redirect-url-test"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("success"));
+
         mockMvc.perform(post("/api/auth/kingschat/callback").with(ip3)
                         .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                         .param("code", "kc-code-123")
                         .param("origin", "nonce-abc"))
                 .andExpect(status().isSeeOther())
                 .andExpect(header().string("Location", "https://www.lichtrecruitmentservices.com/kingschat/callback#code=kc-code-123&origin=nonce-abc"));
+
+        // 1b. Direct kingschat-web-sdk accessToken flow
+        when(kingsChatService.authenticateWithAccessToken("kc-sdk-access-token")).thenReturn(
+                new KingsChatService.KingsChatProfile(
+                        "kc-sdk-100", "Mary Carer", "maryc", "mary.sdk@example.co.uk", "+447700900444", "", true
+                )
+        );
+        mockMvc.perform(post("/api/auth/kingschat/login").with(ip3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accessToken\":\"kc-sdk-access-token\",\"role\":\"candidate\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.token").isNotEmpty())
+                .andExpect(jsonPath("$.data.user.email").value("mary.sdk@example.co.uk"));
 
         // 2. Verified KingsChat email creates candidate account & returns JWT
         when(kingsChatService.authenticateWithCode("kc-verified-code")).thenReturn(

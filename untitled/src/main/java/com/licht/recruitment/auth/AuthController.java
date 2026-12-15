@@ -9,6 +9,7 @@ import com.licht.recruitment.candidate.CandidateRepository;
 import com.licht.recruitment.employer.Employer;
 import com.licht.recruitment.employer.EmployerRepository;
 import jakarta.annotation.PostConstruct;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,6 +37,9 @@ public class AuthController {
     private static final int OTP_RESEND_COOLDOWN_SECONDS = 60;
     private static final int OTP_MAX_ATTEMPTS = 5;
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    @Autowired
+    private com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
     @Autowired
     private CandidateRepository candidateRepository;
@@ -466,30 +470,78 @@ public class AuthController {
         return ResponseEntity.ok(ApiResponse.success("Admin logged out successfully.", null));
     }
 
-    // 6. KingsChat OAuth Form POST Callback (supported if Redirect URL points to backend)
-    @PostMapping(value = "/kingschat/callback", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
-    public ResponseEntity<Void> handleKingsChatFormPostCallback(
-            @RequestParam(value = "code", required = false) String code,
-            @RequestParam(value = "origin", required = false) String origin) {
+    // 6. KingsChat OAuth Form POST Callback (supported when Redirect URL points to Nginx -> backend or backend directly)
+    @PostMapping("/kingschat/callback")
+    public ResponseEntity<?> handleKingsChatFormPostCallback(
+            @RequestParam(required = false) Map<String, String> formParams,
+            HttpServletRequest servletRequest) {
+        String code = formParams != null ? formParams.get("code") : null;
+        String token = formParams != null ? formParams.getOrDefault("token", formParams.get("accessToken")) : null;
+        String origin = formParams != null ? formParams.get("origin") : null;
+
+        String contentType = servletRequest.getContentType();
+        if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("application/json")) {
+            try {
+                byte[] bodyBytes = servletRequest.getInputStream().readAllBytes();
+                if (bodyBytes.length > 0) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> bodyParams = objectMapper.readValue(bodyBytes, Map.class);
+                    if (bodyParams != null) {
+                        if (code == null && bodyParams.get("code") != null) code = String.valueOf(bodyParams.get("code"));
+                        if (token == null && bodyParams.get("accessToken") != null) token = String.valueOf(bodyParams.get("accessToken"));
+                        if (token == null && bodyParams.get("token") != null) token = String.valueOf(bodyParams.get("token"));
+                        if (origin == null && bodyParams.get("origin") != null) origin = String.valueOf(bodyParams.get("origin"));
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to form/query params
+            }
+        }
+        return buildKingsChatCallbackResponse(code, token, origin);
+    }
+
+    private ResponseEntity<?> buildKingsChatCallbackResponse(String code, String token, String origin) {
+        if ("kingschat-redirect-url-test".equalsIgnoreCase(origin)) {
+            return ResponseEntity.ok(Map.of(
+                    "status", "success",
+                    "origin", origin,
+                    "message", "KingsChat Redirect URL verified successfully."
+            ));
+        }
         String base = (frontendUrl != null ? frontendUrl : "https://www.lichtrecruitmentservices.com").replaceAll("/+$", "");
-        String safeCode = URLEncoder.encode(code != null ? code : "", StandardCharsets.UTF_8);
         String safeOrigin = URLEncoder.encode(origin != null ? origin : "", StandardCharsets.UTF_8);
-        URI target = URI.create(base + "/kingschat/callback#code=" + safeCode + "&origin=" + safeOrigin);
+        String fragment;
+        if (code != null && !code.trim().isEmpty()) {
+            fragment = "#code=" + URLEncoder.encode(code.trim(), StandardCharsets.UTF_8) + "&origin=" + safeOrigin;
+        } else if (token != null && !token.trim().isEmpty()) {
+            fragment = "#token=" + URLEncoder.encode(token.trim(), StandardCharsets.UTF_8) + "&origin=" + safeOrigin;
+        } else {
+            fragment = "#error=missing_code&origin=" + safeOrigin;
+        }
+        URI target = URI.create(base + "/kingschat/callback" + fragment);
         HttpHeaders headers = new HttpHeaders();
         headers.setLocation(target);
         return ResponseEntity.status(HttpStatus.SEE_OTHER).headers(headers).build();
     }
 
-    // 7. Authenticate / Register via KingsChat Authorization Code
-    @PostMapping("/kingschat/login")
+    // 7. Authenticate / Register via KingsChat Authorization Code or SDK Access Token
+    @PostMapping({ "/kingschat/login", "/kingchat", "/kingschat" })
     @Transactional
-    public ResponseEntity<?> loginWithKingsChat(@RequestBody Map<String, String> payload) {
-        String code = payload != null ? payload.get("code") : null;
-        String requestedRole = payload != null ? payload.get("role") : null;
+    public ResponseEntity<?> loginWithKingsChat(@RequestBody Map<String, Object> payload) {
+        String code = payload != null && payload.get("code") != null ? String.valueOf(payload.get("code")).trim() : null;
+        String accessToken = null;
+        if (payload != null) {
+            Object rawTok = payload.get("accessToken") != null ? payload.get("accessToken")
+                    : (payload.get("token") != null ? payload.get("token") : payload.get("access_token"));
+            if (rawTok != null) accessToken = String.valueOf(rawTok).trim();
+        }
+        String requestedRole = payload != null && payload.get("role") != null ? String.valueOf(payload.get("role")) : null;
         String targetRole = "employer".equalsIgnoreCase(requestedRole) ? "employer" : "candidate";
 
         try {
-            KingsChatService.KingsChatProfile kc = kingsChatService.authenticateWithCode(code);
+            KingsChatService.KingsChatProfile kc = (accessToken != null && !accessToken.isEmpty())
+                    ? kingsChatService.authenticateWithAccessToken(accessToken)
+                    : kingsChatService.authenticateWithCode(code);
             if ("employer".equals(targetRole)) {
                 return completeEmployerKingsChatLogin(kc);
             }
