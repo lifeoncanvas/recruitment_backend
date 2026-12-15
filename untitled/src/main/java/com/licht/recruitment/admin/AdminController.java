@@ -524,6 +524,8 @@ public class AdminController {
         m.put("notes", app.getNotes());
         m.put("adminRemarks", app.getAdminRemarks());
         m.put("interviewSlots", app.getInterviewSlots());
+        m.put("interviewMode", app.getInterviewMode());
+        m.put("interviewLocation", app.getInterviewLocation());
         m.put("interviewDetails", app.getInterviewDetails());
         m.put("matchScore", app.getMatchScore());
         m.put("appliedDate", app.getAppliedDate());

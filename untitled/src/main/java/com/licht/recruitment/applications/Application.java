@@ -57,9 +57,16 @@ public class Application {
     @Column(columnDefinition = "TEXT")
     private String interviewSlots;
 
-    // Optional interview details for the candidate (location, video link, who to ask for)
+    // Optional interview details for the candidate (additional instructions)
     @Column(columnDefinition = "TEXT")
     private String interviewDetails;
+
+    // Interview mode ("Online" or "Offline") and meeting link / physical address
+    @Column(length = 32)
+    private String interviewMode;
+
+    @Column(length = 500)
+    private String interviewLocation;
 
     private int matchScore = 85;
     private String appliedDate = LocalDate.now().toString();
@@ -131,6 +138,10 @@ public class Application {
     public void setInterviewSlots(String interviewSlots) { this.interviewSlots = interviewSlots; }
     public String getInterviewDetails() { return interviewDetails; }
     public void setInterviewDetails(String interviewDetails) { this.interviewDetails = interviewDetails; }
+    public String getInterviewMode() { return interviewMode; }
+    public void setInterviewMode(String interviewMode) { this.interviewMode = interviewMode; }
+    public String getInterviewLocation() { return interviewLocation; }
+    public void setInterviewLocation(String interviewLocation) { this.interviewLocation = interviewLocation; }
     public void setAdminRemarks(String adminRemarks) { this.adminRemarks = adminRemarks; }
 
     public int getMatchScore() { return matchScore; }

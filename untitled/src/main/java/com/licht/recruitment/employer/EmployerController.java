@@ -500,26 +500,59 @@ public class EmployerController {
             if (slots.size() > MAX_INTERVIEW_SLOTS) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("Please offer no more than " + MAX_INTERVIEW_SLOTS + " interview times."));
             }
+            String modeRaw = Optional.ofNullable(str(payload, "interviewMode")).map(String::trim).orElse("");
+            String normalizedMode = "";
+            if (!modeRaw.isEmpty()) {
+                if ("Online".equalsIgnoreCase(modeRaw)) {
+                    normalizedMode = "Online";
+                } else if ("Offline".equalsIgnoreCase(modeRaw) || "In-Person".equalsIgnoreCase(modeRaw)) {
+                    normalizedMode = "Offline";
+                } else {
+                    return ResponseEntity.badRequest().body(ApiResponse.error("Interview mode must be Online or Offline."));
+                }
+            }
+            String location = Optional.ofNullable(str(payload, "interviewLocation")).map(String::trim).orElse("");
+            if (location.length() > 500) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Interview location or meeting link must be 500 characters or fewer."));
+            }
             String details = Optional.ofNullable(str(payload, "interviewDetails")).map(String::trim).orElse("");
             if (details.length() > 1000) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("Interview details must be 1000 characters or fewer."));
             }
             String joinedSlots = String.join("\n", slots);
-            changed = changed
-                    || !joinedSlots.equals(app.getInterviewSlots())
-                    || !details.equals(Objects.toString(app.getInterviewDetails(), ""));
             app.setInterviewSlots(joinedSlots);
+            app.setInterviewMode(normalizedMode.isEmpty() ? null : normalizedMode);
+            app.setInterviewLocation(location.isEmpty() ? null : location);
             app.setInterviewDetails(details.isEmpty() ? null : details);
+            // Explicitly submitting the interview scheduler always sends (or retries) the applicant email
+            changed = true;
+        }
+
+        if (app.getCandidateId() != null) {
+            candidateRepository.findById(app.getCandidateId()).ifPresent(cand -> {
+                if (cand.getEmail() != null && !cand.getEmail().isBlank()) {
+                    app.setCandidateEmail(cand.getEmail().trim());
+                }
+                if ((app.getCandidateName() == null || app.getCandidateName().isBlank())
+                        && cand.getFullName() != null && !cand.getFullName().isBlank()) {
+                    app.setCandidateName(cand.getFullName().trim());
+                }
+            });
         }
 
         app.setStatus(status);
         applicationRepository.save(app);
 
-        // Tell the candidate, but only when something actually changed (re-selecting the same status sends nothing)
-        EmailService.Delivery email = changed ? emailService.sendApplicationStatusEmail(app) : EmailService.Delivery.NOT_NEEDED;
+        // Tell the candidate, but only when status changed or interview invitation was submitted
+        EmailService.DeliveryResult emailResult = changed
+                ? emailService.sendApplicationStatusEmailWithDetails(app)
+                : new EmailService.DeliveryResult(EmailService.Delivery.NOT_NEEDED, null);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("application", app);
-        data.put("email", email.name());
+        data.put("email", emailResult.status().name());
+        if (emailResult.message() != null) {
+            data.put("emailMessage", emailResult.message());
+        }
         return ResponseEntity.ok(ApiResponse.success("Applicant status updated", data));
     }
 
