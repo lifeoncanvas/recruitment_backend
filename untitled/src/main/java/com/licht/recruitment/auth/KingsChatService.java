@@ -12,7 +12,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -141,17 +143,20 @@ public class KingsChatService {
     }
 
     private KingsChatProfile fetchProfileWithFallbacks(String accessToken) {
+        KingsChatProfile resolved = null;
         // 1. Try modern Developer API (/developer/api/user/profile) when api-key is configured
         if (!apiKey.isEmpty()) {
-            KingsChatProfile devProfile = tryFetchProfile(baseUrl + "/developer/api/user/profile", accessToken, true);
-            if (devProfile != null) {
-                return devProfile;
-            }
+            resolved = tryFetchProfile(baseUrl + "/developer/api/user/profile", accessToken, true, true);
         }
-        // 2. Try Connect API (/api/profile), matching kingschat-web-sdk tokens
-        KingsChatProfile connectProfile = tryFetchProfile(baseUrl + "/api/profile", accessToken, false);
-        if (connectProfile != null) {
-            return connectProfile;
+        // 2. Try Connect API (/api/profile) with x-api-key, then Bearer-only fallback (matching kingschat-web-sdk)
+        if (resolved == null && !apiKey.isEmpty()) {
+            resolved = tryFetchProfile(baseUrl + "/api/profile", accessToken, false, true);
+        }
+        if (resolved == null) {
+            resolved = tryFetchProfile(baseUrl + "/api/profile", accessToken, false, false);
+        }
+        if (resolved != null) {
+            return enrichFromVerifiedJwt(resolved, accessToken);
         }
         throw new KingsChatException(
                 HttpStatus.UNAUTHORIZED,
@@ -159,7 +164,7 @@ public class KingsChatService {
         );
     }
 
-    private KingsChatProfile tryFetchProfile(String url, String accessToken, boolean useDeveloperHeader) {
+    private KingsChatProfile tryFetchProfile(String url, String accessToken, boolean useDeveloperHeader, boolean includeApiKey) {
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -168,7 +173,7 @@ public class KingsChatService {
                     .header("Authorization", "Bearer " + accessToken)
                     .header("User-Agent", "licht-backend/1.0")
                     .GET();
-            if (!apiKey.isEmpty()) {
+            if (includeApiKey && !apiKey.isEmpty()) {
                 builder.header(useDeveloperHeader ? "api-key" : "x-api-key", apiKey);
             }
 
@@ -230,6 +235,43 @@ public class KingsChatService {
         } catch (Exception ex) {
             log.warn("KingsChat profile fetch error at {}: {}", url, ex.getMessage());
             return null;
+        }
+    }
+
+    private KingsChatProfile enrichFromVerifiedJwt(KingsChatProfile profile, String accessToken) {
+        if (accessToken == null || !accessToken.contains(".")) {
+            return profile;
+        }
+        try {
+            String[] parts = accessToken.split("\\.");
+            if (parts.length < 2) {
+                return profile;
+            }
+            byte[] decoded = Base64.getUrlDecoder().decode(parts[1]);
+            JsonNode claims = objectMapper.readTree(new String(decoded, StandardCharsets.UTF_8));
+
+            String name = profile.name();
+            if (name.isEmpty()) {
+                name = firstText(claims, "name");
+                if (name.isEmpty()) {
+                    String first = firstText(claims, "first_name", "firstName");
+                    String last = firstText(claims, "last_name", "lastName");
+                    name = (first + " " + last).trim();
+                }
+            }
+            String username = !profile.username().isEmpty() ? profile.username() : firstText(claims, "username");
+            String phone = !profile.phoneNumber().isEmpty() ? profile.phoneNumber() : firstText(claims, "phone_number", "phone");
+            return new KingsChatProfile(
+                    profile.id(),
+                    name,
+                    username,
+                    profile.email(),
+                    phone,
+                    profile.avatar(),
+                    profile.emailVerified()
+            );
+        } catch (Exception ignored) {
+            return profile;
         }
     }
 
