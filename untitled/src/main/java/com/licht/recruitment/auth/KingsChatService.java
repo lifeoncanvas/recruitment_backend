@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -103,15 +104,21 @@ public class KingsChatService {
         return fetchProfileWithFallbacks(accessToken.trim());
     }
 
-    private String exchangeCode(String code) {
+    /**
+     * Exchanges a KingsChat refresh token for a fresh access token.
+     */
+    public String refreshAccessToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.trim().isEmpty()) {
+            throw new KingsChatException(HttpStatus.BAD_REQUEST, "KingsChat refresh token is missing.");
+        }
         try {
             Map<String, String> payload = new LinkedHashMap<>();
-            payload.put("grant_type", "code");
+            payload.put("grant_type", "refresh_token");
             payload.put("client_id", clientId);
-            payload.put("code", code);
+            payload.put("refresh_token", refreshToken.trim());
 
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + "/developer/api/oauth2/token"))
+                    .uri(URI.create(baseUrl + "/oauth2/token"))
                     .timeout(Duration.ofSeconds(12))
                     .header("Accept", "application/json")
                     .header("Content-Type", "application/json")
@@ -119,9 +126,56 @@ public class KingsChatService {
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
                     .build();
 
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = sendWithRetry(req, "refresh_token");
+            if (resp.statusCode() >= 500) {
+                throw new KingsChatException(HttpStatus.BAD_GATEWAY, "KingsChat authentication server is temporarily unavailable.");
+            }
             if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                log.warn("KingsChat token exchange rejected with status {}", resp.statusCode());
+                log.warn("KingsChat refresh_token rejected: status={}, body={}", resp.statusCode(), sanitizeBody(resp.body()));
+                throw new KingsChatException(HttpStatus.UNAUTHORIZED, "KingsChat session expired. Please sign in again.");
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            String accessToken = root.path("access_token").asText("").trim();
+            if (accessToken.isEmpty()) {
+                throw new KingsChatException(HttpStatus.BAD_GATEWAY, "Invalid token refresh response from KingsChat.");
+            }
+            return accessToken;
+        } catch (KingsChatException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.error("KingsChat refresh_token error: {}", ex.getMessage());
+            throw new KingsChatException(HttpStatus.BAD_GATEWAY, "Unable to reach KingsChat right now. Please try again.");
+        }
+    }
+
+    private String exchangeCode(String code) {
+        try {
+            Map<String, String> payload = new LinkedHashMap<>();
+            payload.put("grant_type", "code");
+            payload.put("client_id", clientId);
+            payload.put("code", code);
+
+            HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/developer/api/oauth2/token"))
+                    .timeout(Duration.ofSeconds(12))
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", "licht-backend/1.0")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)));
+            if (!apiKey.isEmpty()) {
+                reqBuilder.header("api-key", apiKey);
+            }
+
+            HttpResponse<String> resp = sendWithRetry(reqBuilder.build(), "oauth2_token_exchange");
+            if (resp.statusCode() >= 500) {
+                log.error("KingsChat token exchange upstream 5xx: status={}, body={}", resp.statusCode(), sanitizeBody(resp.body()));
+                throw new KingsChatException(
+                        HttpStatus.BAD_GATEWAY,
+                        "KingsChat authentication service returned an upstream error. Please try again."
+                );
+            }
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                log.warn("KingsChat token exchange rejected: status={}, body={}", resp.statusCode(), sanitizeBody(resp.body()));
                 throw new KingsChatException(
                         HttpStatus.UNAUTHORIZED,
                         "KingsChat verification failed or expired. Please try signing in again."
@@ -144,19 +198,32 @@ public class KingsChatService {
 
     private KingsChatProfile fetchProfileWithFallbacks(String accessToken) {
         KingsChatProfile resolved = null;
+        boolean sawUpstream5xx = false;
         // 1. Try modern Developer API (/developer/api/user/profile) when api-key is configured
         if (!apiKey.isEmpty()) {
-            resolved = tryFetchProfile(baseUrl + "/developer/api/user/profile", accessToken, true, true);
+            ProfileLookupResult devRes = tryFetchProfile(baseUrl + "/developer/api/user/profile", accessToken, true, true);
+            resolved = devRes.profile();
+            sawUpstream5xx |= devRes.upstream5xx();
         }
         // 2. Try Connect API (/api/profile) with x-api-key, then Bearer-only fallback (matching kingschat-web-sdk)
         if (resolved == null && !apiKey.isEmpty()) {
-            resolved = tryFetchProfile(baseUrl + "/api/profile", accessToken, false, true);
+            ProfileLookupResult kcKeyRes = tryFetchProfile(baseUrl + "/api/profile", accessToken, false, true);
+            resolved = kcKeyRes.profile();
+            sawUpstream5xx |= kcKeyRes.upstream5xx();
         }
         if (resolved == null) {
-            resolved = tryFetchProfile(baseUrl + "/api/profile", accessToken, false, false);
+            ProfileLookupResult bearerRes = tryFetchProfile(baseUrl + "/api/profile", accessToken, false, false);
+            resolved = bearerRes.profile();
+            sawUpstream5xx |= bearerRes.upstream5xx();
         }
         if (resolved != null) {
             return enrichFromVerifiedJwt(resolved, accessToken);
+        }
+        if (sawUpstream5xx) {
+            throw new KingsChatException(
+                    HttpStatus.BAD_GATEWAY,
+                    "KingsChat profile service is temporarily unavailable. Please try again shortly."
+            );
         }
         throw new KingsChatException(
                 HttpStatus.UNAUTHORIZED,
@@ -164,7 +231,9 @@ public class KingsChatService {
         );
     }
 
-    private KingsChatProfile tryFetchProfile(String url, String accessToken, boolean useDeveloperHeader, boolean includeApiKey) {
+    private record ProfileLookupResult(KingsChatProfile profile, boolean upstream5xx) {}
+
+    private ProfileLookupResult tryFetchProfile(String url, String accessToken, boolean useDeveloperHeader, boolean includeApiKey) {
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -177,10 +246,11 @@ public class KingsChatService {
                 builder.header(useDeveloperHeader ? "api-key" : "x-api-key", apiKey);
             }
 
-            HttpResponse<String> resp = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = sendWithRetry(builder.build(), "profile_lookup");
             if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                log.warn("KingsChat profile lookup at {} returned status {}", url, resp.statusCode());
-                return null;
+                log.warn("KingsChat profile lookup rejected: endpoint={}, status={}, body={}",
+                        URI.create(url).getPath(), resp.statusCode(), sanitizeBody(resp.body()));
+                return new ProfileLookupResult(null, resp.statusCode() >= 500);
             }
 
             JsonNode root = objectMapper.readTree(resp.body());
@@ -194,7 +264,7 @@ public class KingsChatService {
                 id = firstText(profile, "username");
             }
             if (id.isEmpty()) {
-                return null;
+                return new ProfileLookupResult(null, false);
             }
 
             String name = firstText(profile, "name");
@@ -223,7 +293,7 @@ public class KingsChatService {
                 emailVerified = true;
             }
 
-            return new KingsChatProfile(
+            return new ProfileLookupResult(new KingsChatProfile(
                     id,
                     name,
                     firstText(profile, "username"),
@@ -231,11 +301,39 @@ public class KingsChatService {
                     firstText(profile, "phone_number", "phone"),
                     firstText(profile, "avatar", "avatar_url"),
                     emailVerified
-            );
+            ), false);
         } catch (Exception ex) {
-            log.warn("KingsChat profile fetch error at {}: {}", url, ex.getMessage());
-            return null;
+            log.warn("KingsChat profile fetch error at {}: {}", URI.create(url).getPath(), ex.getMessage());
+            return new ProfileLookupResult(null, true);
         }
+    }
+
+    private HttpResponse<String> sendWithRetry(HttpRequest req, String operation) throws IOException, InterruptedException {
+        IOException lastIo = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() >= 500 && attempt == 1) {
+                    log.warn("KingsChat {} transient upstream 5xx (status={}); retrying once", operation, resp.statusCode());
+                    Thread.sleep(250);
+                    continue;
+                }
+                return resp;
+            } catch (IOException ex) {
+                lastIo = ex;
+                log.warn("KingsChat {} network/timeout on attempt {}: {}", operation, attempt, ex.getMessage());
+                if (attempt == 1) {
+                    Thread.sleep(250);
+                }
+            }
+        }
+        throw lastIo != null ? lastIo : new IOException("KingsChat request failed after retry");
+    }
+
+    private static String sanitizeBody(String body) {
+        if (body == null || body.isBlank()) return "<empty>";
+        String singleLine = body.replaceAll("[\\r\\n]+", " ").trim();
+        return singleLine.length() > 240 ? singleLine.substring(0, 240) + "..." : singleLine;
     }
 
     private KingsChatProfile enrichFromVerifiedJwt(KingsChatProfile profile, String accessToken) {

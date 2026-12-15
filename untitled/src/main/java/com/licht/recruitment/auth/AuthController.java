@@ -636,14 +636,18 @@ public class AuthController {
         }
 
         if (cleanEmail.isEmpty() || !cleanEmail.matches(EMAIL_PATTERN)) {
+            String kcName = kc.name() != null ? kc.name().trim() : "";
+            String kcUsername = kc.username() != null ? kc.username().trim() : "";
+            String kcPhone = kc.phoneNumber() != null ? kc.phoneNumber().trim() : "";
+
             String setupToken = jwtService.generateToken(kc.id(), "KINGSCHAT_SETUP", 0L, 0, 10 * 60 * 1000L);
             Map<String, Object> data = new HashMap<>();
             data.put("needsEmail", true);
             data.put("setupToken", setupToken);
             data.put("role", "candidate");
-            data.put("name", !kc.name().isEmpty() ? kc.name() : kc.username());
-            data.put("username", kc.username());
-            data.put("phone", kc.phoneNumber());
+            data.put("name", !kcName.isEmpty() ? kcName : kcUsername);
+            data.put("username", kcUsername);
+            data.put("phone", kcPhone);
             return ResponseEntity.ok(ApiResponse.success("Please provide an email address to complete your profile.", data));
         }
 
@@ -656,10 +660,13 @@ public class AuthController {
         Candidate created = new Candidate();
         created.setKingschatId(kc.id());
         created.setEmail(cleanEmail);
-        String displayName = !kc.name().isEmpty() ? kc.name() : (!kc.username().isEmpty() ? kc.username() : "LICHT Candidate");
+        String kcName = kc.name() != null ? kc.name().trim() : "";
+        String kcUsername = kc.username() != null ? kc.username().trim() : "";
+        String kcPhone = kc.phoneNumber() != null ? kc.phoneNumber().trim() : "";
+        String displayName = !kcName.isEmpty() ? kcName : (!kcUsername.isEmpty() ? kcUsername : "LICHT Candidate");
         created.setFullName(displayName);
-        if (kc.phoneNumber() != null && !kc.phoneNumber().isEmpty()) {
-            created.setPhone(kc.phoneNumber());
+        if (!kcPhone.isEmpty()) {
+            created.setPhone(kcPhone);
         }
         created.setPassword(passwordUtil.hashPassword(UUID.randomUUID().toString() + UUID.randomUUID()));
         created.setTargetSector("Care homes");
@@ -687,7 +694,9 @@ public class AuthController {
             details.put("needsRegistration", true);
             details.put("redirectPath", "/employer/register");
             details.put("prefillEmail", cleanEmail);
-            details.put("prefillName", !kc.name().isEmpty() ? kc.name() : kc.username());
+            String empKcName = kc.name() != null ? kc.name().trim() : "";
+            String empKcUser = kc.username() != null ? kc.username().trim() : "";
+            details.put("prefillName", !empKcName.isEmpty() ? empKcName : empKcUser);
             Map<String, Object> body = new HashMap<>();
             body.put("success", false);
             body.put("message", "No verified employer account found for this KingsChat account. Please register your facility or sign in with your work email.");
