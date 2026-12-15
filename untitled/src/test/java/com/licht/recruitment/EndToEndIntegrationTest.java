@@ -155,12 +155,16 @@ class EndToEndIntegrationTest {
 
         String resetOtp = captureLastOtpFromMail();
 
+        clearInvocations(mailSender);
         mockMvc.perform(post("/api/auth/password/reset")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"email":"%s","otp":"%s","newPassword":"NewPassword456"}
                                 """.formatted(email, resetOtp)))
                 .andExpect(status().isOk());
+        ArgumentCaptor<MimeMessage> resetMailCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender, times(1)).send(resetMailCaptor.capture());
+        assertTrue(resetMailCaptor.getValue().getSubject().toLowerCase().contains("password"));
 
         // 10. Old OTP cannot be reused
         mockMvc.perform(post("/api/auth/password/reset")
@@ -218,11 +222,15 @@ class EndToEndIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + candEmail + "\",\"otp\":\"" + candOtp + "\",\"purpose\":\"signup\"}"))
                 .andExpect(status().isOk());
+        clearInvocations(mailSender);
         MvcResult candReg = mockMvc.perform(post("/api/auth/candidate/register").with(ip2)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\":\"Bob Carer\",\"email\":\"" + candEmail + "\",\"password\":\"CarerPass123\"}"))
+                        .content("{\"fullName\":\"Bob Carer\",\"email\":\"" + candEmail + "\",\"password\":\"CarerPass123\",\"targetSector\":\"Care homes\"}"))
                 .andExpect(status().isCreated())
                 .andReturn();
+        ArgumentCaptor<MimeMessage> candWelcomeCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender, times(1)).send(candWelcomeCaptor.capture());
+        assertTrue(candWelcomeCaptor.getValue().getSubject().toLowerCase().contains("welcome"));
         String candToken = objectMapper.readTree(candReg.getResponse().getContentAsString()).path("data").path("token").asText();
 
         // 2. Fake PDF upload rejected by magic bytes check
@@ -245,6 +253,7 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isBadRequest());
 
         // 5. Valid employer registration
+        clearInvocations(mailSender);
         MvcResult empReg = mockMvc.perform(post("/api/employer/register").with(ip2)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -252,6 +261,9 @@ class EndToEndIntegrationTest {
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();
+        ArgumentCaptor<MimeMessage> empWelcomeCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender, times(1)).send(empWelcomeCaptor.capture());
+        assertTrue(empWelcomeCaptor.getValue().getSubject().toLowerCase().contains("employer registration"));
         JsonNode empRegJson = objectMapper.readTree(empReg.getResponse().getContentAsString()).path("data");
         long empId = empRegJson.path("employer").path("id").asLong();
         String uploadToken = empRegJson.path("documentUploadToken").asText();
@@ -276,9 +288,13 @@ class EndToEndIntegrationTest {
                 .andReturn();
         String adminToken = objectMapper.readTree(adminLogin.getResponse().getContentAsString()).path("data").path("token").asText();
 
+        clearInvocations(mailSender);
         mockMvc.perform(patch("/api/admin/employers/" + empId + "/approve").with(ip2)
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk());
+        ArgumentCaptor<MimeMessage> empApprovedCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender, times(1)).send(empApprovedCaptor.capture());
+        assertTrue(empApprovedCaptor.getValue().getSubject().toLowerCase().contains("verified"));
 
         // 9. Approved employer logs in & posts a job
         MvcResult empLogin = mockMvc.perform(post("/api/employer/login").with(ip2)
@@ -288,6 +304,7 @@ class EndToEndIntegrationTest {
                 .andReturn();
         String empToken = objectMapper.readTree(empLogin.getResponse().getContentAsString()).path("data").path("token").asText();
 
+        clearInvocations(mailSender);
         MvcResult jobRes = mockMvc.perform(post("/api/employer/jobs").with(ip2)
                         .header("Authorization", "Bearer " + empToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -295,8 +312,11 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         long jobId = objectMapper.readTree(jobRes.getResponse().getContentAsString()).path("data").path("id").asLong();
+        // 1 email to employer confirming live vacancy + 1 job alert email to matching-sector candidate (Bob)
+        verify(mailSender, times(2)).send(any(MimeMessage.class));
 
         // 10. Candidate applies & duplicate apply is blocked
+        clearInvocations(mailSender);
         MvcResult appRes = mockMvc.perform(post("/api/candidate/applications").with(ip2)
                         .header("Authorization", "Bearer " + candToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -305,6 +325,8 @@ class EndToEndIntegrationTest {
                 .andExpect(jsonPath("$.data.cvUsed").value("bob_cv.pdf"))
                 .andReturn();
         long appId = objectMapper.readTree(appRes.getResponse().getContentAsString()).path("data").path("id").asLong();
+        // 1 confirmation email to candidate + 1 new applicant alert to employer
+        verify(mailSender, times(2)).send(any(MimeMessage.class));
 
         mockMvc.perform(post("/api/candidate/applications").with(ip2)
                         .header("Authorization", "Bearer " + candToken)
@@ -324,7 +346,7 @@ class EndToEndIntegrationTest {
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"))
                 .andExpect(header().string("X-Frame-Options", "DENY"));
 
-        // 11b. Status changes and interview scheduling notify candidate & admin in-app without sending SMTP emails
+        // 11b. Status changes send candidate notification email; interview scheduling notifies in-app without sending SMTP emails
         clearInvocations(mailSender);
         mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
                         .header("Authorization", "Bearer " + empToken)
@@ -333,7 +355,9 @@ class EndToEndIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.inAppNotified").value(true))
                 .andExpect(jsonPath("$.data.application.status").value("Shortlisted"));
-        verify(mailSender, never()).send(any(MimeMessage.class));
+        ArgumentCaptor<MimeMessage> shortlistCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender, times(1)).send(shortlistCaptor.capture());
+        assertTrue(shortlistCaptor.getValue().getSubject().toLowerCase().contains("shortlisted"));
 
         mockMvc.perform(patch("/api/employer/jobs/" + jobId + "/applicants/" + appId).with(ip2)
                         .header("Authorization", "Bearer " + empToken)

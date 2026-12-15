@@ -64,6 +64,9 @@ public class EmployerController {
     @Autowired
     private EmployerDocumentRepository documentRepository;
 
+    @Autowired
+    private EmailService emailService;
+
     private static final int MAX_INTERVIEW_SLOTS = 3;
 
     /** Role of the short-lived token issued at registration; it can only upload compliance documents. */
